@@ -52,6 +52,9 @@ def follow_document(doctype, doc_name, user):
 		frappe.toast(_("Administrator can't follow"))
 		return False
 
+	if not frappe.has_permission(doctype, "read", doc=doc_name, user=user):
+		frappe.throw(_("You do not have permission to access this document."), frappe.PermissionError)
+
 	if not frappe.db.get_value("User", user, "document_follow_notify", ignore=True, cache=True):
 		frappe.toast(_("Document follow is not enabled for this user."))
 		return False
