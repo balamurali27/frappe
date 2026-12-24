@@ -4,6 +4,7 @@
 import io
 import mimetypes
 import os
+import posixpath
 import re
 import shutil
 import zipfile
@@ -92,6 +93,7 @@ class File(Document):
 	def before_insert(self):
 		# Ensure correct formatting and type
 		self.file_url = unquote(self.file_url) if self.file_url else ""
+		self.normalize_file_url()
 
 		self.set_folder_name()
 		self.set_is_private()
@@ -99,6 +101,7 @@ class File(Document):
 		self.validate_attachment_limit()
 		self.set_file_type()
 		self.validate_file_extension()
+		self.validate_private_file_access()
 
 		if self.is_folder:
 			if self.file_url:
@@ -125,6 +128,11 @@ class File(Document):
 			return
 
 		self.validate_attachment_references()
+
+		# must run before handle_is_private_changed, which rewrites file_url
+		if not self.is_new() and self.has_value_changed("file_url"):
+			self.normalize_file_url()
+			self.validate_private_file_access()
 
 		# when dict is passed to get_doc for creation of new_doc, is_new returns None
 		# this case is handled inside handle_is_private_changed
@@ -210,6 +218,33 @@ class File(Document):
 				_("The File URL you've entered is incorrect"),
 				title=_("Invalid File URL"),
 			)
+
+	def normalize_file_url(self):
+		"""Give a local file one spelling, because `validate_private_file_access` compares URLs as text."""
+		if not self.file_url or self.is_remote_file:
+			return
+
+		if ".." in self.file_url.split("/"):
+			frappe.throw(_("The File URL you've entered is incorrect"), title=_("Invalid File URL"))
+
+		self.file_url = posixpath.normpath(self.file_url)
+
+	def validate_private_file_access(self):
+		"""Stop a user from claiming another user's private file through its URL."""
+		if not self.file_url or frappe.session.user == "Administrator":
+			return
+
+		filters = {"file_url": self.file_url, "is_private": 1}
+		if not self.is_new():
+			filters["name"] = ["!=", self.name]
+
+		private_files = frappe.get_all("File", filters=filters, pluck="name")
+
+		# a file can be attached to many documents, access to one of them is enough
+		if private_files and not any(
+			has_permission(frappe.get_doc("File", name), "read") for name in private_files
+		):
+			frappe.throw(_("You do not have permission to access this file"), frappe.PermissionError)
 
 	def validate_file_url(self):
 		if self.is_remote_file or not self.file_url:
@@ -532,6 +567,7 @@ class File(Document):
 		if self.is_folder:
 			frappe.throw(_("Cannot get file contents of a Folder"))
 
+		self.validate_file_path()
 		# if doc was just created, content field is already populated, return it as-is
 		if self.get("content"):
 			self._content = self.content
@@ -754,10 +790,21 @@ class File(Document):
 		if self.file_url:
 			self.is_private = cint(self.file_url.startswith("/private"))
 
+	def validate_file_url_matches_record(self):
+		"""Ensure file_url actually resolves back to an existing File record with this name."""
+		if not self.file_url:
+			return
+
+		actual_file_url = frappe.db.get_value("File", self.name, "file_url") if self.name else None
+		if actual_file_url != self.file_url:
+			frappe.throw(_("The File URL does not belong to this File record"), frappe.PermissionError)
+
 	@frappe.whitelist()
 	def optimize_file(self):
 		if self.is_folder:
 			raise TypeError("Folders cannot be optimized")
+
+		self.validate_file_url_matches_record()
 
 		content_type = mimetypes.guess_type(self.file_name)[0]
 		is_local_image = content_type.startswith("image/") and self.file_size > 0
@@ -774,6 +821,10 @@ class File(Document):
 			content=original_content,
 			content_type=content_type,
 		)
+
+		if original_content == optimized_content:
+			# optimization failed, don't resave it
+			return
 
 		self.save_file(content=optimized_content, overwrite=True)
 		self.save()

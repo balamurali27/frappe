@@ -273,6 +273,11 @@ def download_backup(path):
 			_("You need to be logged in and have System Manager Role to be able to access backups.")
 		)
 
+	backups_path = os.path.abspath(frappe.get_site_path("private", "backups"))
+	requested_path = os.path.abspath(frappe.get_site_path("private", path.strip("/")))
+	if os.path.commonpath((backups_path, requested_path)) != backups_path:
+		raise Forbidden(_("Invalid backup path"))
+
 	return send_private_file(path)
 
 
@@ -314,7 +319,22 @@ def send_private_file(path: str) -> Response:
 	# Except for those that can be injected with scripts.
 
 	extension = os.path.splitext(path)[1]
-	blacklist = [".svg", ".html", ".htm", ".xml"]
+	blacklist = [
+		".svg",
+		".svgz",
+		".html",
+		".htm",
+		".xhtml",
+		".xht",
+		".shtml",
+		".shtm",
+		".mhtml",
+		".mht",
+		".xml",
+		".xsl",
+		".xslt",
+		".swf",
+	]
 
 	if extension.lower() in blacklist:
 		response.headers.add("Content-Disposition", "attachment", filename=filename)

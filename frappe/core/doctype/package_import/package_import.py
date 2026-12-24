@@ -3,7 +3,8 @@
 
 import json
 import os
-import subprocess
+import re
+import tarfile
 
 import frappe
 from frappe.desk.form.load import get_attachments
@@ -41,20 +42,20 @@ class PackageImport(Document):
 		attachment = attachment[0]
 
 		# get package_name from file (package_name-0.0.0.tar.gz)
-		package_name = attachment.file_name.split(".", 1)[0].rsplit("-", 1)[0]
+		package_name = re.sub(r"[^\w-]", "", attachment.file_name.split(".", 1)[0].rsplit("-", 1)[0])
+		if not package_name:
+			frappe.throw(frappe._("Invalid Package Name"))
+
 		if not os.path.exists(frappe.get_site_path("packages")):
 			os.makedirs(frappe.get_site_path("packages"))
 
 		# extract
-		subprocess.check_output(
-			[
-				"tar",
-				"xzf",
-				get_files_path(attachment.file_name, is_private=attachment.is_private),
-				"-C",
-				frappe.get_site_path("packages"),
-			]
-		)
+		archive_path = get_files_path(attachment.file_name, is_private=attachment.is_private)
+		with tarfile.open(archive_path, "r:gz") as archive:
+			if any(member.issym() or member.islnk() for member in archive.getmembers()):
+				frappe.throw(frappe._("Package contains a link, which is not allowed"))
+
+			archive.extractall(path=frappe.get_site_path("packages"), filter="data")
 
 		package_path = frappe.get_site_path("packages", package_name)
 
