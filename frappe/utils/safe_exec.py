@@ -6,7 +6,7 @@ import json
 import mimetypes
 import types
 from contextlib import contextmanager
-from functools import lru_cache
+from functools import lru_cache, partial, wraps
 from itertools import chain
 from types import FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 import RestrictedPython.Guards
 from RestrictedPython import PrintCollector, compile_restricted, safe_globals
 from RestrictedPython.transformer import RestrictingNodeTransformer
+from rq.job import Job
 
 import frappe
 import frappe.exceptions
@@ -26,6 +27,7 @@ from frappe.core.utils import html2text
 from frappe.frappeclient import FrappeClient
 from frappe.handler import execute_cmd
 from frappe.locale import get_date_format, get_number_format, get_time_format
+from frappe.model.base_document import BaseDocument
 from frappe.model.delete_doc import delete_doc
 from frappe.model.mapper import get_mapped_doc
 from frappe.model.rename_doc import rename_doc
@@ -283,7 +285,7 @@ def get_safe_globals():
 			),
 			lang=getattr(frappe.local, "lang", "en"),
 		),
-		FrappeClient=FrappeClient,
+		FrappeClient=SafeFrappeClient,
 		style=frappe._dict(border_color="#d1d8dd"),
 		get_toc=get_toc,
 		get_next_link=get_next_link,
@@ -324,6 +326,117 @@ def get_safe_globals():
 	out.update(get_python_builtins())
 
 	return out
+
+
+# Names that let a template or a condition change, send or run something.
+UNSAFE_TEMPLATE_GLOBALS = frozenset({"FrappeClient", "run_script"})
+UNSAFE_TEMPLATE_METHODS = frozenset(
+	{
+		"attach_print",
+		"call",
+		"delete_doc",
+		"enqueue",
+		"get_mapped_doc",
+		"get_print",
+		"make_delete_request",
+		"make_get_request",
+		"make_patch_request",
+		"make_post_request",
+		"make_put_request",
+		"qb",
+		"rename_doc",
+		"sendmail",
+	}
+)
+UNSAFE_TEMPLATE_DATABASE_METHODS = frozenset(
+	{
+		"add_index",
+		"after_commit",
+		"after_rollback",
+		"before_commit",
+		"before_rollback",
+		"commit",
+		"delete",
+		"rollback",
+		"set_value",
+	}
+)
+
+
+def get_read_only_frappe() -> NamespaceDict:
+	"""The `frappe` object of templates and conditions that desk users write."""
+	out = get_safe_globals().frappe
+
+	for method in UNSAFE_TEMPLATE_METHODS:
+		out.pop(method, None)
+	for method in UNSAFE_TEMPLATE_DATABASE_METHODS:
+		out.db.pop(method, None)
+	for method in ("count", "exists", "get_all", "get_list", "get_value"):
+		out.db[method] = without_password_table(out.db[method])
+
+	out.render_template = render_read_only_template
+	out.request = frappe._dict(path=getattr(getattr(frappe.local, "request", None), "path", ""))
+	return out
+
+
+def without_password_table(method):
+	"""`frappe.db` methods also accept the name of an internal table, such as `__Auth`."""
+
+	@wraps(method)
+	def wrapper(*args, **kwargs):
+		validate_no_password_table(f"{args} {kwargs}")
+		return method(*args, **kwargs)
+
+	return wrapper
+
+
+def validate_no_password_table(query: str):
+	if "__auth" in query.lower():
+		frappe.throw(_("Reading passwords is not allowed"), exc=frappe.PermissionError)
+
+
+def render_read_only_template(template, context=None, is_path=None):
+	return frappe.render_template(template, context, is_path, restrict_globals=True)
+
+
+class SafeFrappeClient:
+	"""FrappeClient for scripts. It hides the HTTP session, which gives access to Python internals."""
+
+	_allowed_methods = frozenset(
+		{
+			"bulk_update",
+			"cancel",
+			"delete",
+			"get_api",
+			"get_doc",
+			"get_list",
+			"get_request",
+			"get_value",
+			"insert",
+			"insert_many",
+			"logout",
+			"post_api",
+			"post_request",
+			"rename_doc",
+			"set_value",
+			"submit",
+			"update",
+		}
+	)
+
+	def __init__(self, *args, **kwargs):
+		self._client = FrappeClient(*args, **kwargs)
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *args):
+		self._client.logout()
+
+	def __getattr__(self, name):
+		if name not in SafeFrappeClient._allowed_methods:
+			raise AttributeError(name)
+		return getattr(self._client, name)
 
 
 def get_keys_for_autocomplete(
@@ -392,7 +505,10 @@ def safe_enqueue(function, **kwargs):
 	:param function: whitelisted function or API Method set in Server Script
 	"""
 
-	return enqueue("frappe.utils.safe_exec.call_whitelisted_function", function=function, **kwargs)
+	job = enqueue("frappe.utils.safe_exec.call_whitelisted_function", function=function, **kwargs)
+
+	# a script must not get the job object, because it holds the Redis connection and can run any function
+	return frappe._dict(id=job.id) if isinstance(job, Job) else job
 
 
 def call_whitelisted_function(function, **kwargs):
@@ -486,10 +602,17 @@ def check_safe_sql_query(query: str, throw: bool = True) -> bool:
 	Safe queries:
 	        1. Read only 'select' or 'explain' queries
 	        2. CTE on mariadb where writes are not allowed.
+
+	The query must not read `__Auth`, which has the password hashes and the encrypted secrets.
 	"""
 
 	query = query.strip().lower()
 	whitelisted_statements = ("select", "explain")
+
+	if "__auth" in query:
+		if throw:
+			validate_no_password_table(query)
+		return False
 
 	if query.startswith(whitelisted_statements) or (
 		query.startswith("with") and frappe.db.db_type == "mariadb"
@@ -543,6 +666,51 @@ UNSAFE_ATTRIBUTES = {
 }
 
 
+# Document and Meta methods that only read. Conditions and restricted templates can call no others.
+READ_ONLY_DOCUMENT_METHODS = frozenset(
+	{
+		"as_dict",
+		"get",
+		"get_doc_before_save",
+		"get_field",
+		"get_formatted",
+		"get_fullname",
+		"get_label",
+		"get_label_from_fieldname",
+		"get_link_fields",
+		"get_options",
+		"get_table_fields",
+		"get_title",
+		"get_title_field",
+		"get_url",
+		"get_valid_columns",
+		"get_valid_dict",
+		"has_field",
+		"has_value_changed",
+		"in_format_data",
+		"is_new",
+		"is_print_hide",
+	}
+)
+
+
+def is_unsafe_document_attribute(object, name, value) -> bool:
+	return isinstance(object, BaseDocument) and (
+		name == "flags" or (callable(value) and name not in READ_ONLY_DOCUMENT_METHODS)
+	)
+
+
+def _get_document_field(doc, fieldname, *args, **kwargs):
+	value = doc.get(fieldname, *args, **kwargs)
+	_validate_document_attribute(doc, fieldname, value)
+	return value
+
+
+def _validate_document_attribute(object, name, value):
+	if is_unsafe_document_attribute(object, name, value):
+		raise frappe.PermissionError(_("Expressions cannot use {0} of a document").format(name))
+
+
 def _getattr_for_safe_exec(object, name, default=None):
 	# guard function for RestrictedPython
 	# allow any key to be accessed as long as
@@ -562,7 +730,12 @@ def _get_attr_for_eval(object, name, default=ARGUMENT_NOT_SET):
 
 	# Use vanilla getattr to raise correct attribute error. Safe exec has been supressing attribute
 	# error which is bad for DX/UX in general.
-	return getattr(object, name) if default is ARGUMENT_NOT_SET else getattr(object, name, default)
+	value = getattr(object, name) if default is ARGUMENT_NOT_SET else getattr(object, name, default)
+	_validate_document_attribute(object, name, value)
+
+	if name == "get" and isinstance(object, BaseDocument):
+		return partial(_get_document_field, object)
+	return value
 
 
 def _validate_attribute_read(object, name):

@@ -32,6 +32,25 @@ def get_jenv():
 	return jenv
 
 
+def get_restricted_jenv():
+	"""Environment for templates that desk users write: it reads data, but does not change, send or run anything."""
+	from frappe.utils.safe_exec import UNSAFE_TEMPLATE_GLOBALS, get_read_only_frappe
+
+	jenv = get_jenv()
+	if restricted_jenv := getattr(jenv, "restricted_jenv", None):
+		return restricted_jenv
+
+	# A cached template keeps its environment, so the two environments must not share a cache.
+	restricted_jenv = jenv.overlay(cache_size=32)
+	restricted_jenv.globals = {k: v for k, v in jenv.globals.items() if k not in UNSAFE_TEMPLATE_GLOBALS}
+	restricted_jenv.globals["frappe"] = get_read_only_frappe()
+	restricted_jenv.read_only_documents = True
+
+	# stored on `jenv`, so that each reset of `frappe.local.jenv` also resets this one
+	jenv.restricted_jenv = restricted_jenv
+	return restricted_jenv
+
+
 @site_cache(ttl=10 * 60, maxsize=4)
 def _get_jenv():
 	# XXX: DO NOT use any thread/request specific data in this function!
@@ -43,16 +62,21 @@ def _get_jenv():
 	from jinja2 import DebugUndefined
 	from jinja2.sandbox import SandboxedEnvironment
 
-	from frappe.utils.safe_exec import UNSAFE_ATTRIBUTES
+	from frappe.utils.safe_exec import UNSAFE_ATTRIBUTES, is_unsafe_document_attribute
 
 	UNSAFE_ATTRIBUTES = UNSAFE_ATTRIBUTES - {"format", "format_map"}
 
 	class FrappeSandboxedEnvironment(SandboxedEnvironment):
-		def is_safe_attribute(self, obj, attr, *args, **kwargs):
+		read_only_documents = False
+
+		def is_safe_attribute(self, obj, attr, value):
 			if attr in UNSAFE_ATTRIBUTES or isinstance(obj, ModuleType):
 				return False
 
-			return super().is_safe_attribute(obj, attr, *args, **kwargs)
+			if self.read_only_documents and is_unsafe_document_attribute(obj, attr, value):
+				return False
+
+			return super().is_safe_attribute(obj, attr, value)
 
 	# frappe will be loaded last, so app templates will get precedence
 	jenv = FrappeSandboxedEnvironment(loader=get_jloader(), undefined=DebugUndefined, cache_size=32)
@@ -100,13 +124,14 @@ def validate_template(html):
 		frappe.throw(f"Syntax error in template as line {e.lineno}: {e.message}")
 
 
-def render_template(template, context=None, is_path=None, safe_render=True):
+def render_template(template, context=None, is_path=None, safe_render=True, *, restrict_globals=False):
 	"""Render a template using Jinja
 
 	:param template: path or HTML containing the jinja template
 	:param context: dict of properties to pass to the template
 	:param is_path: (optional) assert that the `template` parameter is a path
 	:param safe_render: (optional) prevent server side scripting via jinja templating
+	:param restrict_globals: (optional) allow only reads, for a template that a desk user can write
 	"""
 	if not template:
 		return ""
@@ -124,7 +149,7 @@ def render_template(template, context=None, is_path=None, safe_render=True):
 			is_path = True
 			compiled_template = get_template(template)
 		else:
-			jenv: SandboxedEnvironment = get_jenv()
+			jenv: SandboxedEnvironment = get_restricted_jenv() if restrict_globals else get_jenv()
 			if safe_render and ".__" in template:
 				throw(_("Illegal template"))
 

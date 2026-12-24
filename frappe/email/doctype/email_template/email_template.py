@@ -32,10 +32,10 @@ class EmailTemplate(Document):
 		validate_template(self.response_)
 
 	def get_formatted_subject(self, doc):
-		return frappe.render_template(self.subject, doc)
+		return frappe.render_template(self.subject, doc, restrict_globals=True)
 
 	def get_formatted_response(self, doc):
-		return frappe.render_template(self.response_, doc)
+		return frappe.render_template(self.response_, doc, restrict_globals=True)
 
 	def get_formatted_email(self, doc):
 		if isinstance(doc, str):

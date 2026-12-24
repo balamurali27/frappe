@@ -147,7 +147,7 @@ def enqueue_webhook(doc, webhook) -> None:
 		webhook: Webhook = frappe.get_doc("Webhook", webhook.get("name"))
 		request_url = webhook.request_url
 		if webhook.is_dynamic_url:
-			request_url = frappe.render_template(webhook.request_url, get_context(doc))
+			request_url = frappe.render_template(webhook.request_url, get_context(doc), restrict_globals=True)
 		headers = get_webhook_headers(doc, webhook)
 		data = get_webhook_data(doc, webhook)
 
@@ -238,7 +238,7 @@ def get_webhook_data(doc, webhook):
 	if webhook.webhook_data:
 		data = {w.key: doc.get(w.fieldname) for w in webhook.webhook_data}
 	elif webhook.webhook_json:
-		data = frappe.render_template(webhook.webhook_json, get_context(doc))
+		data = frappe.render_template(webhook.webhook_json, get_context(doc), restrict_globals=True)
 		data = json.loads(data)
 
 	return data
