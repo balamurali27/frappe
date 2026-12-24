@@ -167,7 +167,196 @@ def safe_exec_flags():
 		frappe.flags.in_safe_exec -= 1
 
 
-def get_safe_globals():
+class SafeDoc(frappe._dict):
+	"""An extension of frappe._dict that exposes safer subset of methods."""
+
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		for key, val in self.items():
+			if isinstance(val, list):
+				children = []
+				for v in val:
+					if isinstance(v, dict):
+						child = SafeDoc(v)
+						object.__setattr__(child, "parent_doc", self)
+						children.append(child)
+					else:
+						children.append(v)
+				self[key] = children
+
+	@property
+	def meta(self):
+		doctype = self.get("doctype")
+		if not isinstance(doctype, str):
+			return None
+		meta = frappe.get_meta(doctype)
+		return meta.as_dict() if meta else None
+
+	def get_formatted(
+		self,
+		fieldname,
+		doc=None,
+		currency=None,
+		absolute_value=False,
+		translated=False,
+		format=None,
+	):
+		from frappe.utils.formatters import format_value
+
+		meta = frappe.get_meta(self.get("doctype")) if self.get("doctype") else None
+		df = meta.get_field(fieldname) if meta else None
+
+		if not df:
+			from frappe.model.meta import get_default_df
+
+			df = get_default_df(fieldname)
+
+		if (
+			df
+			and df.fieldtype == "Currency"
+			and not currency
+			and (currency_field := df.get("options"))
+			and (currency_value := self.get(currency_field))
+		):
+			currency = frappe.db.get_value("Currency", currency_value, cache=True)
+
+		val = self.get(fieldname)
+
+		if translated:
+			val = _(val)
+
+		if not doc:
+			doc = getattr(self, "parent_doc", None) or self
+
+		if (absolute_value or doc.get("absolute_value")) and isinstance(val, int | float):
+			val = abs(val)
+
+		return format_value(val, df=df, doc=doc, currency=currency, format=format)
+
+	def get_label_from_fieldname(self, fieldname):
+		meta = frappe.get_meta(self.get("doctype")) if self.get("doctype") else None
+		df = meta.get_field(fieldname) if meta else None
+		return _(df.label) if df and df.label else None
+
+	def in_format_data(self, fieldname):
+		doc = getattr(self, "parent_doc", None) or self
+		format_data_map = doc.get("format_data_map")
+		if format_data_map:
+			return fieldname in format_data_map
+		return True
+
+	def is_print_hide(self, fieldname, df=None, for_print=True):
+		meta = frappe.get_meta(self.get("doctype")) if self.get("doctype") else None
+		meta_df = meta.get_field(fieldname) if meta else None
+
+		if meta_df and meta_df.get("__print_hide"):
+			return True
+
+		print_hide = 0
+
+		if self.get(fieldname) == 0 and not (meta and meta.istable):
+			print_hide = (df and df.print_hide_if_no_value) or (meta_df and meta_df.print_hide_if_no_value)
+
+		if not print_hide:
+			if df and df.print_hide is not None:
+				print_hide = df.print_hide
+			elif meta_df:
+				print_hide = meta_df.print_hide
+
+		return print_hide
+
+
+def get_doc_as_dict(*args, **kwargs):
+	return SafeDoc(frappe.get_doc(*args, **kwargs).as_dict())
+
+
+def safer_get_last_doc(*args, **kwargs):
+	return SafeDoc(frappe.get_last_doc(*args, **kwargs).as_dict())
+
+
+def safer_get_cached_doc(*args, **kwargs):
+	return SafeDoc(frappe.get_cached_doc(*args, **kwargs).as_dict())
+
+
+def remove_unsafe_fields(fields):
+	if isinstance(fields, str):
+		fields = fields.split(",") if "(" not in fields else []
+	return [f for f in fields if "(" not in f]
+
+
+def safe_get_list(*args, **kwargs):
+	args = list(args)
+	if len(args) > 1 and args[1]:
+		args[1] = remove_unsafe_fields(args[1])
+
+	kwargs["run"] = True
+	if kwargs.get("fields"):
+		kwargs["fields"] = remove_unsafe_fields(kwargs["fields"])
+
+	return frappe.get_list(*args, **kwargs)
+
+
+def safe_get_all(*args, **kwargs):
+	kwargs["ignore_permissions"] = True
+	if "limit_page_length" not in kwargs:
+		kwargs["limit_page_length"] = 0
+
+	return safe_get_list(*args, **kwargs)
+
+
+def safer_get_meta(doctype, cached=True):
+	assert isinstance(doctype, str)
+	assert isinstance(cached, bool)
+
+	doc = frappe.get_meta(doctype, cached=cached)
+	return doc.as_dict() if doc else None
+
+
+def safer_log_error(
+	title=None, message=None, reference_doctype=None, reference_name=None, *, defer_insert=False
+):
+	assert isinstance(title, (str, type(None)))
+	assert isinstance(message, (str, type(None)))
+	assert isinstance(reference_doctype, (str, type(None)))
+	assert isinstance(reference_name, (str, int, type(None)))
+	assert isinstance(defer_insert, bool)
+
+	frappe.log_error(
+		title=title,
+		message=message,
+		reference_doctype=reference_doctype,
+		reference_name=reference_name,
+		defer_insert=defer_insert,
+	)
+	return {}
+
+
+def safer_get_visible_columns(data, _table_meta, df):
+	if not df.get("options"):
+		return []
+	real_meta = frappe.get_meta(df.get("options"))
+	cols = get_visible_columns(data, real_meta, df)
+	if cols is None:
+		return None
+	return [c if isinstance(c, dict) else c.as_dict() for c in cols]
+
+
+def safe_get_value(*args, **kwargs):
+	kwargs["run"] = True
+	return frappe.db.get_value(*args, **kwargs)
+
+
+def safe_get_single_value(*args, **kwargs):
+	return frappe.db.get_single_value(*args, **kwargs)
+
+
+def safe_render_template(*args, **kwargs):
+	kwargs.pop("restrict_globals", None)
+	return frappe.render_template(*args, restrict_globals=True, **kwargs)
+
+
+def render_safe_globals():
+	"""Read-only subset of globals, for templates that users can edit."""
 	datautils = frappe._dict()
 
 	if frappe.db:
@@ -191,14 +380,12 @@ def get_safe_globals():
 	out = NamespaceDict(
 		# make available limited methods of frappe
 		json=NamespaceDict(loads=json.loads, dumps=json.dumps),
-		re=re,
 		as_json=frappe.as_json,
 		dict=dict,
 		log=frappe.log,
 		_dict=frappe._dict,
 		args=form_dict,
 		frappe=NamespaceDict(
-			call=call_whitelisted_function,
 			flags=frappe._dict(),
 			format=frappe.format_value,
 			format_value=frappe.format_value,
@@ -208,71 +395,50 @@ def get_safe_globals():
 			format_date=frappe.utils.data.global_date_format,
 			form_dict=form_dict,
 			bold=frappe.bold,
-			copy_doc=frappe.copy_doc,
 			errprint=frappe.errprint,
 			qb=frappe.qb,
-			get_meta=frappe.get_meta,
-			new_doc=frappe.new_doc,
-			get_doc=frappe.get_doc,
-			get_mapped_doc=get_mapped_doc,
-			get_last_doc=frappe.get_last_doc,
-			get_cached_doc=frappe.get_cached_doc,
-			get_list=frappe.get_list,
-			get_all=frappe.get_all,
+			get_meta=safer_get_meta,
+			get_doc=get_doc_as_dict,
+			get_last_doc=safer_get_last_doc,
+			get_cached_doc=safer_get_cached_doc,
+			get_list=safe_get_list,
+			get_all=safe_get_all,
 			get_system_settings=frappe.get_system_settings,
-			rename_doc=rename_doc,
-			delete_doc=delete_doc,
 			utils=datautils,
 			get_url=frappe.utils.get_url,
-			render_template=frappe.render_template,
+			render_template=safe_render_template,
 			msgprint=frappe.msgprint,
 			throw=frappe.throw,
-			sendmail=frappe.sendmail,
-			get_print=frappe.get_print,
-			attach_print=frappe.attach_print,
 			user=user,
 			get_fullname=frappe.utils.get_fullname,
 			get_gravatar=frappe.utils.get_gravatar_url,
 			full_name=frappe.local.session.data.full_name
 			if getattr(frappe.local, "session", None)
 			else "Guest",
-			request=getattr(frappe.local, "request", {}),
+			request=frappe._dict(
+				path=frappe.local.request.path if getattr(frappe.local, "request", None) else "",
+			),
 			session=frappe._dict(
 				user=user,
 				csrf_token=frappe.local.session.data.csrf_token
 				if getattr(frappe.local, "session", None)
 				else "",
 			),
-			make_get_request=frappe.integrations.utils.make_get_request,
-			make_post_request=frappe.integrations.utils.make_post_request,
-			make_put_request=frappe.integrations.utils.make_put_request,
-			make_patch_request=frappe.integrations.utils.make_patch_request,
-			make_delete_request=frappe.integrations.utils.make_delete_request,
 			socketio_port=frappe.conf.socketio_port,
 			get_hooks=get_hooks,
-			enqueue=safe_enqueue,
 			sanitize_html=frappe.utils.sanitize_html,
-			log_error=frappe.log_error,
+			log_error=safer_log_error,
 			log=frappe.log,
 			db=NamespaceDict(
-				get_list=frappe.get_list,
-				get_all=frappe.get_all,
-				get_value=frappe.db.get_value,
-				set_value=frappe.db.set_value,
-				get_single_value=frappe.db.get_single_value,
+				get_list=safe_get_list,
+				get_all=safe_get_all,
+				get_value=safe_get_value,
+				get_single_value=safe_get_single_value,
 				get_default=frappe.db.get_default,
 				exists=frappe.db.exists,
 				count=frappe.db.count,
 				escape=frappe.db.escape,
 				sql=read_sql,
-				commit=frappe.db.commit,
-				rollback=frappe.db.rollback,
-				after_commit=frappe.db.after_commit,
-				before_commit=frappe.db.before_commit,
-				after_rollback=frappe.db.after_rollback,
-				before_rollback=frappe.db.before_rollback,
-				add_index=frappe.db.add_index,
-				delete=frappe.db.delete,
 			),
 			website=NamespaceDict(
 				abs_url=frappe.website.utils.abs_url,
@@ -283,7 +449,6 @@ def get_safe_globals():
 			),
 			lang=getattr(frappe.local, "lang", "en"),
 		),
-		FrappeClient=FrappeClient,
 		style=frappe._dict(border_color="#d1d8dd"),
 		get_toc=get_toc,
 		get_next_link=get_next_link,
@@ -292,11 +457,7 @@ def get_safe_globals():
 		guess_mimetype=mimetypes.guess_type,
 		html2text=html2text,
 		dev_server=frappe.local.dev_server,
-		run_script=run_script,
-		is_job_queued=is_job_queued,
-		get_visible_columns=get_visible_columns,
-		dateutils=dateutils,
-		BeautifulSoup=BeautifulSoup
+		get_visible_columns=safer_get_visible_columns,
 	)
 
 	add_module_properties(
@@ -323,6 +484,68 @@ def get_safe_globals():
 	# add common python builtins
 	out.update(get_python_builtins())
 
+	return out
+
+
+def get_safe_globals():
+	"""Full set of globals, for server scripts and trusted templates."""
+	out = render_safe_globals()
+	out.frappe.update(
+		NamespaceDict(
+			call=call_whitelisted_function,
+			copy_doc=frappe.copy_doc,
+			get_meta=frappe.get_meta,
+			new_doc=frappe.new_doc,
+			get_doc=frappe.get_doc,
+			get_mapped_doc=get_mapped_doc,
+			get_last_doc=frappe.get_last_doc,
+			get_cached_doc=frappe.get_cached_doc,
+			get_list=frappe.get_list,
+			get_all=frappe.get_all,
+			rename_doc=rename_doc,
+			delete_doc=delete_doc,
+			render_template=frappe.render_template,
+			sendmail=frappe.sendmail,
+			get_print=frappe.get_print,
+			attach_print=frappe.attach_print,
+			request=getattr(frappe.local, "request", {}),
+			make_get_request=frappe.integrations.utils.make_get_request,
+			make_post_request=frappe.integrations.utils.make_post_request,
+			make_put_request=frappe.integrations.utils.make_put_request,
+			make_patch_request=frappe.integrations.utils.make_patch_request,
+			make_delete_request=frappe.integrations.utils.make_delete_request,
+			enqueue=safe_enqueue,
+			log_error=frappe.log_error,
+		)
+	)
+	out.frappe.db.update(
+		NamespaceDict(
+			get_list=frappe.get_list,
+			get_all=frappe.get_all,
+			get_value=frappe.db.get_value,
+			set_value=frappe.db.set_value,
+			get_single_value=frappe.db.get_single_value,
+			commit=frappe.db.commit,
+			rollback=frappe.db.rollback,
+			after_commit=frappe.db.after_commit,
+			before_commit=frappe.db.before_commit,
+			after_rollback=frappe.db.after_rollback,
+			before_rollback=frappe.db.before_rollback,
+			add_index=frappe.db.add_index,
+			delete=frappe.db.delete,
+		)
+	)
+	out.update(
+		NamespaceDict(
+			re=re,
+			FrappeClient=FrappeClient,
+			run_script=run_script,
+			is_job_queued=is_job_queued,
+			get_visible_columns=get_visible_columns,
+			dateutils=dateutils,
+			BeautifulSoup=BeautifulSoup,
+		)
+	)
 	return out
 
 
@@ -490,6 +713,13 @@ def check_safe_sql_query(query: str, throw: bool = True) -> bool:
 
 	query = query.strip().lower()
 	whitelisted_statements = ("select", "explain")
+
+	if "__auth" in query:
+		if throw:
+			frappe.throw(
+				_("Reading passwords is not allowed"), title=_("Unsafe SQL query"), exc=frappe.PermissionError
+			)
+		return False
 
 	# match the keyword alone, a comment can stand in for the space after INTO
 	writes_file = re.search(r"\b(outfile|dumpfile)\b", query)

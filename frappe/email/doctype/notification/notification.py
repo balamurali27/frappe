@@ -108,7 +108,7 @@ class Notification(Document):
 				context["comments"] = json.loads(doc.get("_comments"))
 			if self.is_standard:
 				self.load_standard_properties(context)
-			msg = frappe.render_template(self.message, context)
+			msg = render_restricted(self.message, context)
 			if self.channel == "SMS":
 				return frappe.utils.strip_html_tags(msg)
 			return msg
@@ -128,7 +128,7 @@ class Notification(Document):
 			if not self.subject:
 				return _("No subject")
 			if "{" in self.subject:
-				return frappe.render_template(self.subject, context)
+				return render_restricted(self.subject, context)
 			return self.subject
 		except Exception as e:
 			return _("Failed to render subject: {}").format(e)
@@ -383,7 +383,7 @@ def get_context(context):
 	def create_system_notification(self, doc, context):
 		subject = self.subject
 		if "{" in subject:
-			subject = frappe.render_template(self.subject, context)
+			subject = render_restricted(self.subject, context)
 
 		attachments = self.get_attachment(doc)
 
@@ -400,7 +400,7 @@ def get_context(context):
 			"document_name": get_reference_name(doc),
 			"subject": subject,
 			"from_user": doc.modified_by or doc.owner,
-			"email_content": frappe.render_template(self.message, context),
+			"email_content": render_restricted(self.message, context),
 			"attached_file": attachments and json.dumps(attachments[0]),
 		}
 		enqueue_create_notification(users, notification_doc)
@@ -412,7 +412,7 @@ def get_context(context):
 
 		subject = self.subject
 		if "{" in subject:
-			subject = frappe.render_template(self.subject, context)
+			subject = render_restricted(self.subject, context)
 
 		attachments = self.get_attachment(doc)
 		recipients, cc, bcc = self.get_list_of_recipients(doc, context)
@@ -420,7 +420,7 @@ def get_context(context):
 			return
 
 		sender = None
-		message = frappe.render_template(self.message, context)
+		message = render_restricted(self.message, context)
 		if self.sender and self.sender_email:
 			sender = formataddr((self.sender, self.sender_email))
 
@@ -464,7 +464,7 @@ def get_context(context):
 	def send_a_slack_msg(self, doc, context):
 		send_slack_message(
 			webhook_url=self.slack_webhook_url,
-			message=frappe.render_template(self.message, context),
+			message=render_restricted(self.message, context),
 			reference_doctype=get_reference_doctype(doc),
 			reference_name=get_reference_name(doc),
 		)
@@ -472,7 +472,7 @@ def get_context(context):
 	def send_sms(self, doc, context):
 		_send_sms(
 			receiver_list=self.get_receiver_list(doc, context, "mobile_no", self.get_mobile_no),
-			msg=frappe.utils.strip_html_tags(frappe.render_template(self.message, context)),
+			msg=frappe.utils.strip_html_tags(render_restricted(self.message, context)),
 		)
 
 	@staticmethod
@@ -741,6 +741,12 @@ def evaluate_alert(doc: Document, alert, event=None):
 		frappe.throw(msg, title=_("Error in Notification"))
 
 
+def render_restricted(template, context):
+	"""Render without the `frappe` that `get_context` adds for conditions, it is the full namespace."""
+	context = {key: value for key, value in context.items() if key != "frappe"}
+	return frappe.render_template(template, context, restrict_globals=True)
+
+
 def get_context(doc):
 	Frappe = namedtuple("Frappe", ["frappe"])
 	frappe = Frappe(frappe=get_safe_globals().get("frappe"))
@@ -766,7 +772,7 @@ def get_emails_from_template(template, context):
 	if not template:
 		return ()
 
-	emails = frappe.render_template(template, context) if "{" in template else template
+	emails = render_restricted(template, context) if "{" in template else template
 	return filter(None, emails.replace(",", "\n").split("\n"))
 
 

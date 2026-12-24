@@ -2,7 +2,7 @@ import types
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils.jinja import get_jenv
+from frappe.utils.jinja import get_jenv, render_template
 from frappe.utils.safe_exec import ServerScriptNotEnabled, get_safe_globals, safe_exec
 
 
@@ -128,6 +128,42 @@ class TestSafeExec(IntegrationTestCase):
 class TestNoSafeExec(IntegrationTestCase):
 	def test_safe_exec_disabled_by_default(self):
 		self.assertRaises(ServerScriptNotEnabled, safe_exec, "pass")
+
+
+class TestRestrictedRender(IntegrationTestCase):
+	def test_query_builder_writes_are_blocked_in_render(self):
+		self.assertRaises(
+			frappe.PermissionError,
+			render_template,
+			""" {{ frappe.qb.from_("User").delete().run() }} """,
+		)
+		render_template(""" {{ frappe.qb.from_("User").select("name").run() }} """)
+
+	def test_restricted_globals_have_no_writes(self):
+		for call in (
+			"frappe.new_doc('ToDo')",
+			"frappe.db.set_value('User', 'Guest', 'first_name', 'x')",
+			"frappe.db.commit()",
+			"frappe.call('ping')",
+			"run_script('x')",
+			"frappe.get_doc('User', 'Guest').db_set('first_name', 'x')",
+			"frappe.db.sql('select * from __Auth')",
+		):
+			with self.subTest(call=call):
+				self.assertRaises(Exception, render_template, "{{ " + call + " }}", restrict_globals=True)
+
+	def test_restricted_globals_can_read(self):
+		html = render_template(
+			"{{ frappe.get_doc('User', 'Guest').name }} {{ frappe.db.get_value('User', 'Guest', 'name') }}",
+			restrict_globals=True,
+		)
+		self.assertEqual(html, "Guest Guest")
+
+	def test_modules_are_not_reachable_through_modules(self):
+		for expression in ("re.enum.sys.modules", "dateutils.frappe.db.sql"):
+			with self.subTest(expression=expression):
+				self.assertRaises(Exception, render_template, "{{ " + expression + " }}")
+		self.assertEqual(render_template("{{ re.sub('a', 'b', 'aa') }}"), "bb")
 
 
 class TestJinjaGlobals(IntegrationTestCase):

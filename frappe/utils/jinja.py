@@ -1,33 +1,37 @@
 # Copyright (c) 2015, Frappe Technologies Pvt. Ltd. and Contributors
 # License: MIT. See LICENSE
 import frappe
+from contextlib import contextmanager, nullcontext
+
 from frappe.utils.caching import site_cache
 
 
-def get_jenv():
+def get_jenv(*, restrict_globals=False):
 	import frappe
-	from frappe.utils.safe_exec import get_safe_globals
+	from frappe.utils.safe_exec import get_safe_globals, render_safe_globals
 
-	if jenv := getattr(frappe.local, "jenv", None):
+	local_key = "jenv_restricted" if restrict_globals else "jenv"
+	if jenv := getattr(frappe.local, local_key, None):
 		return jenv
 
 	default_jenv = _get_jenv()
 	jenv = default_jenv.overlay()
 	# XXX: This is safe to share between requests, the only reason why we are overlaying jenv is to
 	# reuse cache but still have request specific jenv object.
-	if not frappe._dev_server:
+	# Cached templates keep their globals, so the restricted env. never shares its cache.
+	if not frappe._dev_server and not restrict_globals:
 		jenv.cache = default_jenv.cache
 
 	# Note: Overlay by default is "linked", we need to copy everything we are updating.
 	jenv.globals = default_jenv.globals.copy()
 	jenv.filters = default_jenv.filters.copy()
 
-	jenv.globals.update(get_safe_globals())
+	jenv.globals.update(render_safe_globals() if restrict_globals else get_safe_globals())
 	methods, filters = get_jinja_hooks()
 	jenv.globals.update(methods or {})
 	jenv.filters.update(filters or {})
 
-	frappe.local.jenv = jenv
+	setattr(frappe.local, local_key, jenv)
 
 	return jenv
 
@@ -38,6 +42,8 @@ def _get_jenv():
 	# Some functionality like `get_safe_globals` appears safe but internally uses request local
 	# data.
 
+	from types import ModuleType
+
 	from jinja2 import DebugUndefined
 	from jinja2.sandbox import SandboxedEnvironment
 
@@ -46,11 +52,12 @@ def _get_jenv():
 	UNSAFE_ATTRIBUTES = UNSAFE_ATTRIBUTES - {"format", "format_map"}
 
 	class FrappeSandboxedEnvironment(SandboxedEnvironment):
-		def is_safe_attribute(self, obj, attr, *args, **kwargs):
-			if attr in UNSAFE_ATTRIBUTES:
+		def is_safe_attribute(self, obj, attr, value):
+			# a module reached through another one leads to `sys` or `frappe`
+			if attr in UNSAFE_ATTRIBUTES or isinstance(value, ModuleType):
 				return False
 
-			return super().is_safe_attribute(obj, attr, *args, **kwargs)
+			return super().is_safe_attribute(obj, attr, value)
 
 	# frappe will be loaded last, so app templates will get precedence
 	jenv = FrappeSandboxedEnvironment(loader=get_jloader(), undefined=DebugUndefined, cache_size=32)
@@ -98,13 +105,14 @@ def validate_template(html):
 		frappe.throw(f"Syntax error in template as line {e.lineno}: {e.message}")
 
 
-def render_template(template, context=None, is_path=None, safe_render=True):
+def render_template(template, context=None, is_path=None, safe_render=True, *, restrict_globals=False):
 	"""Render a template using Jinja
 
 	:param template: path or HTML containing the jinja template
 	:param context: dict of properties to pass to the template
 	:param is_path: (optional) assert that the `template` parameter is a path
 	:param safe_render: (optional) prevent server side scripting via jinja templating
+	:param restrict_globals: (optional) give the template read-only globals. Use it for user editable templates
 	"""
 	if not template:
 		return ""
@@ -122,7 +130,7 @@ def render_template(template, context=None, is_path=None, safe_render=True):
 			is_path = True
 			compiled_template = get_template(template)
 		else:
-			jenv: SandboxedEnvironment = get_jenv()
+			jenv: SandboxedEnvironment = get_jenv(restrict_globals=restrict_globals)
 			if safe_render and ".__" in template:
 				throw(_("Illegal template"))
 
@@ -142,7 +150,8 @@ def render_template(template, context=None, is_path=None, safe_render=True):
 	logger = get_logger("render-template")
 	try:
 		start_time = time.monotonic()
-		return compiled_template.render(context)
+		with nullcontext() if is_path else safe_render_flags():
+			return compiled_template.render(context)
 	except Exception as e:
 		import html
 
@@ -152,6 +161,18 @@ def render_template(template, context=None, is_path=None, safe_render=True):
 			logger.debug(f"Rendering time: {time.monotonic() - start_time:.6f} seconds ({template})")
 		else:
 			logger.debug(f"Rendering time: {time.monotonic() - start_time:.6f} seconds")
+
+
+@contextmanager
+def safe_render_flags():
+	"""Block query builder writes while a template that is not a file is rendered."""
+	import frappe
+
+	frappe.flags.in_render_safe_exec = (frappe.flags.in_render_safe_exec or 0) + 1
+	try:
+		yield
+	finally:
+		frappe.flags.in_render_safe_exec -= 1
 
 
 def guess_is_path(template):

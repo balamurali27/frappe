@@ -972,16 +972,19 @@ def print_language(language: str):
 	# remember original values
 	_lang = frappe.local.lang
 	_jenv = frappe.local.jenv
+	_jenv_restricted = frappe.local.jenv_restricted
 
 	# set language, empty any existing lang_full_dict and jenv
 	frappe.local.lang = language
 	frappe.local.jenv = None
+	frappe.local.jenv_restricted = None
 
 	yield
 
 	# restore original values
 	frappe.local.lang = _lang
 	frappe.local.jenv = _jenv
+	frappe.local.jenv_restricted = _jenv_restricted
 
 
 # Backward compatibility
