@@ -162,9 +162,6 @@ def set_value(doctype, name, fieldname, value=None):
 	:param fieldname: fieldname string or JSON / dict with key value pair
 	:param value: value if fieldname is JSON / dict"""
 
-	if fieldname in (frappe.model.default_fields + frappe.model.child_table_fields):
-		frappe.throw(_("Cannot edit standard fields"))
-
 	if not value:
 		values = fieldname
 		if isinstance(fieldname, str):
@@ -174,6 +171,13 @@ def set_value(doctype, name, fieldname, value=None):
 				values = {fieldname: ""}
 	else:
 		values = {fieldname: value}
+
+	# whole-doc payloads echo standard fields back, so drop them and fail only if nothing is left
+	standard_fields = frappe.model.default_fields + frappe.model.child_table_fields
+	editable = {field: val for field, val in values.items() if field not in standard_fields}
+	if values and not editable:
+		frappe.throw(_("Cannot edit standard fields"))
+	values = editable
 
 	# check for child table doctype
 	if not frappe.get_meta(doctype).istable:
