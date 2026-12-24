@@ -35,7 +35,7 @@ class StaticPage(BaseRenderer):
 		if not self.is_valid_file_path():
 			return
 		for app in frappe.get_installed_apps():
-			app_path = Path(frappe.get_app_path(app, "www"))
+			app_path = Path(frappe.get_app_path(app, "www")).resolve()
 			requested_path = (app_path / self.path).resolve()
 			if (
 				requested_path.is_relative_to(app_path)
