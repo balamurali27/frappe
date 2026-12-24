@@ -122,7 +122,9 @@ def authorize(**kwargs):
 				# Show Allow/Deny screen.
 				response_html_params = frappe._dict(
 					{
-						"client_id": frappe.db.get_value("OAuth Client", kwargs["client_id"], "app_name"),
+						"client_id": frappe.db.get_value(
+							"OAuth Client", frappe.flags.oauth_credentials["client_id"], "app_name"
+						),
 						"success_url": success_url,
 						"failure_url": failure_url,
 						"details": scopes,

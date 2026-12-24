@@ -10,6 +10,7 @@ import frappe
 import frappe.utils
 from frappe import _
 from frappe.apps import get_default_path
+from frappe.utils import cstr
 from frappe.utils.password import get_decrypted_password
 
 if TYPE_CHECKING:
@@ -159,7 +160,8 @@ def get_info_via_oauth(provider: str, code: str, decoder: Callable | None = None
 			email_dict = next(filter(lambda x: x.get("primary"), emails))
 			info["email"] = email_dict.get("email")
 
-	if not (info.get("email_verified") or info.get("email")):
+	email_verified = info.get("email_verified", info.get("verified_email"))
+	if not get_email(info) or cstr(email_verified).lower() == "false":
 		frappe.throw(_("Email not verified with {0}").format(provider.title()))
 
 	return info
@@ -269,25 +271,28 @@ def update_oauth_user(user: str, data: dict, provider: str):
 		frappe.respond_as_web_page(_("Not Allowed"), _("User {0} is disabled").format(user.email))
 		return False
 
-	if not user.get_social_login_userid(provider):
+	linked_userid = user.get_social_login_userid(provider)
+
+	if not linked_userid:
 		update_user_record = True
+		userid = get_provider_userid(data, provider)
 		match provider:
 			case "facebook":
-				user.set_social_login_userid(provider, userid=data["id"], username=data.get("username"))
-				user.update({"user_image": f"https://graph.facebook.com/{data['id']}/picture"})
-			case "google":
-				user.set_social_login_userid(provider, userid=data["id"])
+				user.set_social_login_userid(provider, userid=userid, username=data.get("username"))
+				user.update({"user_image": f"https://graph.facebook.com/{userid}/picture"})
 			case "github":
-				user.set_social_login_userid(provider, userid=data["id"], username=data.get("login"))
-			case "frappe" | "office_365":
-				user.set_social_login_userid(provider, userid=data["sub"])
-			case "salesforce":
-				user.set_social_login_userid(provider, userid="/".join(data["sub"].split("/")[-2:]))
+				user.set_social_login_userid(provider, userid=userid, username=data.get("login"))
 			case _:
-				user_id_property = (
-					frappe.db.get_value("Social Login Key", provider, "user_id_property") or "sub"
-				)
-				user.set_social_login_userid(provider, userid=data[user_id_property])
+				user.set_social_login_userid(provider, userid=userid)
+
+	# `User.validate` fills the "frappe" id with a random value, so it is not the id at the provider
+	elif provider != "frappe" and cstr(linked_userid) != cstr(get_provider_userid(data, provider)):
+		frappe.respond_as_web_page(
+			_("Not Allowed"),
+			_("This {0} account is not the one linked to User {1}").format(provider.title(), user.email),
+			http_status_code=403,
+		)
+		return False
 
 	if update_user_record:
 		user.flags.ignore_permissions = True
@@ -297,6 +302,19 @@ def update_oauth_user(user: str, data: dict, provider: str):
 			user.add_roles(default_role)
 
 		user.save()
+
+
+def get_provider_userid(data: dict, provider: str) -> str:
+	match provider:
+		case "facebook" | "google" | "github":
+			return data["id"]
+		case "frappe" | "office_365":
+			return data["sub"]
+		case "salesforce":
+			return "/".join(data["sub"].split("/")[-2:])
+		case _:
+			user_id_property = frappe.db.get_value("Social Login Key", provider, "user_id_property") or "sub"
+			return data[user_id_property]
 
 
 def get_first_name(data: dict) -> str:

@@ -160,7 +160,8 @@ def confirm_otp_token(login_manager, otp=None, tmp_id=None):
 		tmp_id = frappe.form_dict.get("tmp_id")
 	hotp_token = frappe.cache.get(tmp_id + "_token")
 	otp_secret = frappe.cache.get(tmp_id + "_otp_secret")
-	if not otp_secret:
+	login_user = frappe.safe_decode(frappe.cache.get(tmp_id + "_usr"))
+	if not otp_secret or login_user != login_manager.user:
 		raise ExpiredLoginException(_("Login session expired, refresh page to retry"))
 
 	tracker = get_login_attempt_tracker(login_manager.user)
