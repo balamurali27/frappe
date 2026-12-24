@@ -31,6 +31,7 @@ from frappe.utils import CallbackManager, cint, get_bench_id, get_sites
 from frappe.utils.caching import site_cache
 from frappe.utils.commands import log
 from frappe.utils.data import sbool
+from frappe.utils.local import release_local
 from frappe.utils.redis_queue import RedisQueue
 
 # TTL to keep RQ job logs in redis for.
@@ -223,6 +224,8 @@ def execute_job(site, method, event, job_name, kwargs, user=None, is_async=True,
 	retval = None
 
 	if is_async:
+		# a previous job in this process can leave data behind when its cleanup failed
+		release_local(frappe.local)
 		frappe.init(site, force=True)
 		frappe.connect()
 		if os.environ.get("CI"):

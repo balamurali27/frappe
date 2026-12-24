@@ -366,10 +366,11 @@ class init_site:
 
 def destroy():
 	"""Closes connection and releases werkzeug local."""
-	if db:
-		db.close()
-
-	release_local(local)
+	try:
+		if db:
+			db.close()
+	finally:
+		release_local(local)
 
 
 _redis_init_lock = threading.Lock()
@@ -1304,7 +1305,7 @@ def get_installed_apps(*, _ensure_on_bench: bool = False) -> list[str]:
 		return []
 
 	if not db:
-		connect()
+		connect(set_admin_as_user=False)
 
 	installed = json.loads(db.get_global("installed_apps") or "[]")
 

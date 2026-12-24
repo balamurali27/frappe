@@ -26,6 +26,7 @@ from frappe.permissions import handle_does_not_exist_error
 from frappe.utils import CallbackManager, cint, get_site_name
 from frappe.utils.data import escape_html
 from frappe.utils.error import log_error, log_error_snapshot
+from frappe.utils.local import release_local
 from frappe.website.page_renderers.error_page import ErrorPage
 from frappe.website.serve import get_response
 
@@ -81,14 +82,34 @@ def after_response_wrapper(app):
 		return ClosingIterator(
 			app(environ, start_response),
 			(
-				frappe.rate_limiter.update,
-				frappe.recorder.dump,
-				frappe.request.after_response.run,
+				run_after_response_callbacks,
 				frappe.destroy,
 			),
 		)
 
 	return application
+
+
+def run_after_response_callbacks():
+	"""Run every callback, so that one failure does not skip the others or `frappe.destroy`."""
+	for callback in get_after_response_callbacks():
+		try:
+			callback()
+		except Exception:
+			frappe.logger("after_response").error(
+				f"Failed to run after response callback: {callback}", exc_info=True
+			)
+
+
+def get_after_response_callbacks():
+	yield frappe.rate_limiter.update
+	yield frappe.recorder.dump
+
+	request = getattr(frappe.local, "request", None)
+	if callback_manager := getattr(request, "after_response", None):
+		# a callback can add another one
+		while callback_manager._functions:
+			yield callback_manager._functions.popleft()
 
 
 @after_response_wrapper
@@ -170,6 +191,9 @@ def run_after_request_hooks(request, response):
 
 
 def init_request(request):
+	# The thread is reused. When the cleanup of the previous request failed, its data is still here.
+	release_local(frappe.local)
+
 	frappe.local.request = request
 	frappe.local.request.after_response = CallbackManager()
 
@@ -183,7 +207,7 @@ def init_request(request):
 		raise NotFound
 
 	if frappe.local.conf.maintenance_mode:
-		frappe.connect()
+		frappe.connect(set_admin_as_user=False)
 		if frappe.local.conf.allow_reads_during_maintenance:
 			setup_read_only_mode()
 		else:
