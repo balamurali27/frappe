@@ -288,7 +288,10 @@ class DatabaseQuery:
 
 		# left join link tables
 		for link in self.link_tables:
-			args.tables += f" {self.join} {link.table_name} {link.table_alias} on ({link.table_alias}.`name` = {self.tables[0]}.`{link.fieldname}`)"
+			on_clause = f"{link.table_alias}.`name` = {self.tables[0]}.`{link.fieldname}`"
+			if link.join_conditions:
+				on_clause += f" and {link.join_conditions}"
+			args.tables += f" {self.join} {link.table_name} {link.table_alias} on ({on_clause})"
 
 		if self.grouped_or_conditions:
 			self.conditions.append(f"({' or '.join(self.grouped_or_conditions)})")
@@ -520,8 +523,44 @@ class DatabaseQuery:
 			table_alias=f"`tab{doctype}_{self.linked_table_counter[doctype]}`",
 		)
 		self.linked_table_aliases[linked_table.table_alias.replace("`", "")] = linked_table.table_name
+		if not self.flags.ignore_permissions:
+			linked_table.join_conditions = self.get_link_table_permissions(linked_table)
 		self.link_tables.append(linked_table)
 		return linked_table
+
+	def get_link_table_permissions(self, linked_table) -> str:
+		"""Return the row conditions that a list of the linked DocType has, for use in the join.
+
+		A linked document that the user cannot read gives empty fields. The row itself stays in the list.
+		"""
+		doctype, table_alias = linked_table.doctype, linked_table.table_alias
+
+		def name_in(names):
+			return f"{table_alias}.`name` in ({', '.join(frappe.db.escape(name, percent=False) for name in names)})"
+
+		conditions = []
+		role_permissions = frappe.permissions.get_role_permissions(doctype, user=self.user)
+		can_read = role_permissions.get("read") or role_permissions.get("select")
+
+		if requires_owner_constraint(role_permissions):
+			conditions.append(f"{table_alias}.`owner` = {frappe.db.escape(self.user, percent=False)}")
+		elif can_read:
+			allowed_documents = [
+				permission.get("doc")
+				for permission in frappe.permissions.get_user_permissions(self.user).get(doctype, [])
+				if permission.get("applicable_for") in (None, "", self.doctype)
+			]
+			if allowed_documents:
+				conditions.append(name_in(allowed_documents))
+
+		if (conditions or not can_read) and (shared := frappe.share.get_shared(doctype, self.user)):
+			conditions = [f"({' or '.join([*conditions, name_in(shared)])})"]
+
+		# these conditions name the table of the DocType, but the join uses an alias
+		if custom_conditions := self.get_permission_query_conditions(doctype):
+			conditions.append(f"({custom_conditions.replace(f'`tab{doctype}`.', f'{table_alias}.')})")
+
+		return " and ".join(conditions)
 
 	def check_read_permission(self, doctype: str, parent_doctype: str | None = None):
 		if self.flags.ignore_permissions:
@@ -943,7 +982,6 @@ class DatabaseQuery:
 			and not role_permissions.get("select")
 			and not role_permissions.get("read")
 			and not self.flags.ignore_permissions
-			and not has_any_user_permission_for_doctype(self.doctype, self.user, self.reference_doctype)
 		):
 			only_if_shared = True
 			self.shared = frappe.share.get_shared(self.doctype, self.user)
@@ -1058,15 +1096,16 @@ class DatabaseQuery:
 			self._fetch_shared_documents = True
 			self.match_filters.append(match_filters)
 
-	def get_permission_query_conditions(self) -> str:
+	def get_permission_query_conditions(self, doctype: str | None = None) -> str:
+		doctype = doctype or self.doctype
 		conditions = []
 		hooks = frappe.get_hooks("permission_query_conditions", {})
-		condition_methods = hooks.get(self.doctype, []) + hooks.get("*", [])
+		condition_methods = hooks.get(doctype, []) + hooks.get("*", [])
 		for method in condition_methods:
-			if c := frappe.call(frappe.get_attr(method), self.user, doctype=self.doctype):
+			if c := frappe.call(frappe.get_attr(method), self.user, doctype=doctype):
 				conditions.append(c)
 
-		if permission_script_name := get_server_script_map().get("permission_query", {}).get(self.doctype):
+		if permission_script_name := get_server_script_map().get("permission_query", {}).get(doctype):
 			script = frappe.get_doc("Server Script", permission_script_name)
 			if condition := script.get_permission_query_conditions(self.user):
 				conditions.append(condition)
@@ -1257,17 +1296,6 @@ def get_order_by(doctype, meta):
 		order_by = f"`tab{doctype}`.`{sort_field}` {sort_order}"
 
 	return order_by
-
-
-def has_any_user_permission_for_doctype(doctype, user, applicable_for):
-	user_permissions = frappe.permissions.get_user_permissions(user=user)
-	doctype_user_permissions = user_permissions.get(doctype, [])
-
-	for permission in doctype_user_permissions:
-		if not permission.applicable_for or permission.applicable_for == applicable_for:
-			return True
-
-	return False
 
 
 def get_between_date_filter(value, df=None):

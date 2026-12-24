@@ -34,6 +34,7 @@ def get_group_by_count(doctype: str, current_filters: str, field: str) -> list[d
 	current_filters = frappe.parse_json(current_filters)
 
 	if field == "assigned_to":
+		frappe.has_permission(doctype, "read", throw=True)
 		ToDo = DocType("ToDo")
 		User = DocType("User")
 		count = Count("*").as_("count")
