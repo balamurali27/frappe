@@ -268,6 +268,8 @@ def send_event_digest():
 def get_events(start, end, user=None, for_reminder=False, filters=None) -> list[frappe._dict]:
 	if not user:
 		user = frappe.session.user
+	elif user != frappe.session.user:
+		frappe.only_for("System Manager")
 
 	if isinstance(filters, str):
 		filters = json.loads(filters)

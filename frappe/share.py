@@ -41,7 +41,7 @@ def add_docshare(
 		user = frappe.session.user
 
 	if not (flags or {}).get("ignore_share_permission"):
-		check_share_permission(doctype, name)
+		check_share_permission(doctype, name, {"read": 1, "write": write, "submit": submit})
 
 	share_name = get_share_name(doctype, name, user, everyone)
 
@@ -89,7 +89,7 @@ def set_permission(doctype, name, user, permission_to, value=1, everyone=0):
 def set_docshare_permission(doctype, name, user, permission_to, value=1, everyone=0, flags=None):
 	"""Set share permission."""
 	if not (flags or {}).get("ignore_share_permission"):
-		check_share_permission(doctype, name)
+		check_share_permission(doctype, name, {permission_to: value})
 
 	share_name = get_share_name(doctype, name, user, everyone)
 	value = int(value)
@@ -213,12 +213,18 @@ def get_share_name(doctype, name, user, everyone):
 	return share_name
 
 
-def check_share_permission(doctype, name):
-	"""Check if the user can share with other users"""
+def check_share_permission(doctype, name, permissions=None):
+	"""Check if the user can share with other users and has each of the `permissions` to grant."""
 	if not frappe.has_permission(doctype, ptype="share", doc=name):
 		frappe.throw(
 			_("No permission to {0} {1} {2}").format("share", _(doctype), name), frappe.PermissionError
 		)
+
+	for ptype in ("read", "write", "submit"):
+		if cint((permissions or {}).get(ptype)) and not frappe.has_permission(doctype, ptype=ptype, doc=name):
+			frappe.throw(
+				_("No permission to {0} {1} {2}").format(ptype, _(doctype), name), frappe.PermissionError
+			)
 
 
 def notify_assignment(shared_by, doctype, doc_name, everyone, notify=0):

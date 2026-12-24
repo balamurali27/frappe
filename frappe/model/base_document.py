@@ -134,6 +134,7 @@ RESERVED_KEYWORDS = frozenset(
 		"doctype",
 		"meta",
 		"flags",
+		"_action",
 		"_weakref",
 		"_parent_doc",
 		"_table_fields",
