@@ -437,12 +437,14 @@ class Email:
 		):
 			self.from_email = extract_email_id(_reply_to)
 		else:
-			self.from_email = extract_email_id(_from_email)
+			self.from_email = extract_email_id(_from_email or "")
 
 		if self.from_email:
 			self.from_email = self.from_email.lower()
 
-		self.from_real_name = parse_addr(_from_email)[0] if "@" in _from_email else _from_email
+		self.from_real_name = (
+			parse_addr(_from_email)[0] if _from_email and "@" in _from_email else _from_email
+		)
 
 	@staticmethod
 	def decode_email(email: bytes | str | None) -> str | None:
@@ -462,6 +464,13 @@ class Email:
 				decoded += part.decode(encoding, "replace")
 			else:
 				decoded += safe_decode(part)
+
+		# An encoded word can hide a full address, which mail servers do not check against SPF or DKIM.
+		# An encoded display name, such as "=?utf-8?...?= <user@example.com>", stays valid.
+		if "@" in decoded and "@" not in email and parse_addr(decoded)[1] == decoded.strip():
+			frappe.log_error(title=_("Malformed Address Header"), message=repr(email))
+			return None
+
 		return decoded
 
 	def set_content_and_type(self):
