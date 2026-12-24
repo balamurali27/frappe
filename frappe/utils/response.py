@@ -273,6 +273,12 @@ def download_backup(path):
 			_("You need to be logged in and have System Manager Role to be able to access backups.")
 		)
 
+	backup_path = os.path.realpath(frappe.get_site_path("private", "backups"))
+	filename = path.split("/backups/", 1)[-1]
+	requested_path = os.path.realpath(os.path.join(backup_path, filename))
+	if os.path.commonpath((backup_path, requested_path)) != backup_path:
+		raise Forbidden(_("Invalid backup path"))
+
 	return send_private_file(path)
 
 
