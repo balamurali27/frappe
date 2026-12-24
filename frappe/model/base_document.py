@@ -138,6 +138,7 @@ RESERVED_KEYWORDS = frozenset(
 		"_parent_doc",
 		"_table_fields",
 		"_doc_before_save",
+		"_action",
 		"_table_fieldnames",
 		"permitted_fieldnames",
 		"dont_update_if_missing",
