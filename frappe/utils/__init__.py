@@ -43,6 +43,9 @@ EMAIL_MATCH_PATTERN = re.compile(
 	re.IGNORECASE,
 )
 
+# Longer than any real "Name <address>" text. The time of the checks grows with the square of the length.
+MAX_EMAIL_ADDRESS_LENGTH = 1000
+
 UNSET = object()
 
 
@@ -181,6 +184,9 @@ def validate_email_address(email_str, throw=False):
 
 		if "undisclosed-recipient" in e:
 			return False
+
+		elif len(e) > MAX_EMAIL_ADDRESS_LENGTH:
+			_valid = False
 
 		elif " " in e and "<" not in e:
 			# example: "test@example.com test2@example.com" will return "test@example.comtest2" after parseaddr!!!
