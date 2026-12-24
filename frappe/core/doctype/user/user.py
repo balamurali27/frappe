@@ -20,6 +20,7 @@ from frappe.desk.notifications import clear_notifications
 from frappe.model.document import Document
 from frappe.query_builder import DocType
 from frappe.rate_limiter import rate_limit
+from frappe.twofactor import should_run_2fa
 from frappe.utils import (
 	cint,
 	escape_html,
@@ -897,10 +898,14 @@ def update_password(
 		redirect_url = redirect_to
 		frappe.cache.hdel("redirect_after_login", user)
 
-	frappe.local.login_manager.login_as(user)
-
 	frappe.db.set_value("User", user, "last_password_reset_date", today())
 	frappe.db.set_value("User", user, "reset_password_key", "")
+
+	# a reset link proves access to the email only, not to the second factor
+	if key and should_run_2fa(user):
+		return "/login"
+
+	frappe.local.login_manager.login_as(user)
 
 	if user_doc.user_type == "System User":
 		return get_default_path() or "/app"
