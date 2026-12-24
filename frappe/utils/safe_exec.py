@@ -34,6 +34,7 @@ from frappe.model.rename_doc import rename_doc
 from frappe.modules import scrub
 from frappe.utils.background_jobs import enqueue, get_jobs
 from frappe.utils.number_format import NumberFormat
+from frappe.utils.safe_request import get_safe_request_session
 from frappe.website.utils import get_next_link, get_toc
 from frappe.www.printview import get_visible_columns
 from frappe.utils import dateutils
@@ -245,11 +246,11 @@ def get_safe_globals():
 				if getattr(frappe.local, "session", None)
 				else "",
 			),
-			make_get_request=frappe.integrations.utils.make_get_request,
-			make_post_request=frappe.integrations.utils.make_post_request,
-			make_put_request=frappe.integrations.utils.make_put_request,
-			make_patch_request=frappe.integrations.utils.make_patch_request,
-			make_delete_request=frappe.integrations.utils.make_delete_request,
+			make_get_request=partial(make_safe_request, "GET"),
+			make_post_request=partial(make_safe_request, "POST"),
+			make_put_request=partial(make_safe_request, "PUT"),
+			make_patch_request=partial(make_safe_request, "PATCH"),
+			make_delete_request=partial(make_safe_request, "DELETE"),
 			socketio_port=frappe.conf.socketio_port,
 			get_hooks=get_hooks,
 			enqueue=safe_enqueue,
@@ -399,6 +400,25 @@ def render_read_only_template(template, context=None, is_path=None):
 	return frappe.render_template(template, context, is_path, restrict_globals=True)
 
 
+def make_safe_request(method: str, url: str, auth=None, headers=None, data=None, json=None, params=None):
+	"""Make a request for a script. It refuses internal addresses."""
+	return frappe.integrations.utils.make_request(
+		method,
+		url,
+		auth=auth,
+		headers=headers,
+		data=data,
+		json=json,
+		params=params,
+		session=get_safe_request_session(max_retries=5),
+	)
+
+
+class PublicFrappeClient(FrappeClient):
+	def get_session(self):
+		return get_safe_request_session()
+
+
 class SafeFrappeClient:
 	"""FrappeClient for scripts. It hides the HTTP session, which gives access to Python internals."""
 
@@ -425,7 +445,7 @@ class SafeFrappeClient:
 	)
 
 	def __init__(self, *args, **kwargs):
-		self._client = FrappeClient(*args, **kwargs)
+		self._client = PublicFrappeClient(*args, **kwargs)
 
 	def __enter__(self):
 		return self

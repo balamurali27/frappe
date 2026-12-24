@@ -1,13 +1,16 @@
 # Copyright (c) 2026, Frappe Technologies Pvt. Ltd. and Contributors
 # License: MIT. See LICENSE
-"""HTTP session for URLs that a user gives. It connects only to public addresses."""
+"""HTTP session for URLs that a user or a script gives. It connects only to public addresses.
+
+To allow an internal host, add its name or address to `allowed_internal_hosts` in the site config.
+"""
 
 import ipaddress
 import socket
 from urllib.parse import urlparse
 
 import requests
-from requests.adapters import HTTPAdapter
+from requests.adapters import HTTPAdapter, Retry
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
@@ -22,13 +25,19 @@ class BlockedRequest(frappe.ValidationError):
 	pass
 
 
-def get_safe_request_session() -> requests.Session:
+def get_safe_request_session(max_retries: int = 0) -> requests.Session:
 	session = requests.Session()
 	# a proxy from the environment would hide the real address from the check
 	session.trust_env = False
-	session.mount("http://", PublicAddressAdapter())
-	session.mount("https://", PublicAddressAdapter())
+	adapter = PublicAddressAdapter(max_retries=Retry(total=max_retries, status_forcelist=[500]))
+	session.mount("http://", adapter)
+	session.mount("https://", adapter)
 	return session
+
+
+def is_allowed_internal_host(host: str | None) -> bool:
+	allowed_hosts = frappe.conf.get("allowed_internal_hosts") or []
+	return bool(host) and host.lower() in [allowed_host.lower() for allowed_host in allowed_hosts]
 
 
 def validate_public_address(address: str):
@@ -39,6 +48,9 @@ def validate_public_address(address: str):
 class PublicAddressConnectionMixin:
 	def _new_conn(self):
 		connection = super()._new_conn()
+		if is_allowed_internal_host(self.host):
+			return connection
+
 		try:
 			# Check the connected address. DNS can give a different answer after an earlier check.
 			validate_public_address(connection.getpeername()[0])
@@ -80,6 +92,9 @@ class PublicAddressAdapter(HTTPAdapter):
 
 def validate_resolved_addresses(url: str):
 	parsed_url = urlparse(url)
+	if is_allowed_internal_host(parsed_url.hostname):
+		return
+
 	try:
 		addresses = socket.getaddrinfo(parsed_url.hostname, parsed_url.port, proto=socket.IPPROTO_TCP)
 	except (socket.gaierror, ValueError):

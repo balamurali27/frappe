@@ -36,14 +36,12 @@ class FrappeClient:
 		api_secret=None,
 		frappe_authorization_source=None,
 	):
-		import requests
-
 		self.headers = {
 			"Accept": "application/json",
 			"content-type": "application/x-www-form-urlencoded",
 		}
 		self.verify = verify
-		self.session = requests.session()
+		self.session = self.get_session()
 		self.url = url
 		self.api_key = api_key
 		self.api_secret = api_secret
@@ -54,6 +52,11 @@ class FrappeClient:
 		# login if username/password provided
 		if username and password:
 			self._login(username, password)
+
+	def get_session(self):
+		import requests
+
+		return requests.session()
 
 	def __enter__(self):
 		return self
@@ -394,13 +397,11 @@ class FrappeClient:
 
 class FrappeOAuth2Client(FrappeClient):
 	def __init__(self, url, access_token, verify=True):
-		import requests
-
 		self.access_token = access_token
 		self.headers = {
 			"Authorization": "Bearer " + access_token,
 			"content-type": "application/x-www-form-urlencoded",
 		}
 		self.verify = verify
-		self.session = requests.session()
+		self.session = self.get_session()
 		self.url = url
