@@ -104,7 +104,7 @@ def prepare_query(query):
 	if frappe.local.flags.get("in_safe_exec", False):
 		from frappe.utils.safe_exec import SERVER_SCRIPT_FILE_PREFIX, check_safe_sql_query
 
-		if not check_safe_sql_query(query, throw=False):
+		if not check_safe_sql_query(query, throw=False) or "__auth" in query.lower():
 			callstack = inspect.stack()
 
 			# This check is required because QB can execute from anywhere and we can not

@@ -267,7 +267,7 @@ def get_safe_globals():
 				exists=frappe.db.exists,
 				count=frappe.db.count,
 				escape=frappe.db.escape,
-				sql=read_sql,
+				sql=read_sql_without_passwords,
 				commit=frappe.db.commit,
 				rollback=frappe.db.rollback,
 				after_commit=frappe.db.after_commit,
@@ -392,6 +392,7 @@ def without_password_table(method):
 
 
 def validate_no_password_table(query: str):
+	"""`__Auth` has the password hashes and the encrypted secrets."""
 	if "__auth" in query.lower():
 		frappe.throw(_("Reading passwords is not allowed"), exc=frappe.PermissionError)
 
@@ -616,23 +617,23 @@ def read_sql(query, *args, **kwargs):
 	return frappe.db.sql(query, *args, **kwargs)
 
 
+def read_sql_without_passwords(query, *args, **kwargs):
+	"""Like `read_sql`, for scripts and templates. The System Console can still read `__Auth`."""
+	query = str(query)
+	validate_no_password_table(query)
+	return read_sql(query, *args, **kwargs)
+
+
 def check_safe_sql_query(query: str, throw: bool = True) -> bool:
 	"""Check if SQL query is safe for running in restricted context.
 
 	Safe queries:
 	        1. Read only 'select' or 'explain' queries
 	        2. CTE on mariadb where writes are not allowed.
-
-	The query must not read `__Auth`, which has the password hashes and the encrypted secrets.
 	"""
 
 	query = query.strip().lower()
 	whitelisted_statements = ("select", "explain")
-
-	if "__auth" in query:
-		if throw:
-			validate_no_password_table(query)
-		return False
 
 	if query.startswith(whitelisted_statements) or (
 		query.startswith("with") and frappe.db.db_type == "mariadb"

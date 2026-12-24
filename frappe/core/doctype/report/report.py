@@ -14,7 +14,7 @@ from frappe.model.document import Document
 from frappe.modules import make_boilerplate
 from frappe.modules.export_file import export_to_files
 from frappe.utils import cint, cstr
-from frappe.utils.safe_exec import check_safe_sql_query, safe_exec
+from frappe.utils.safe_exec import check_safe_sql_query, safe_exec, validate_no_password_table
 
 
 class Report(Document):
@@ -151,6 +151,7 @@ class Report(Document):
 			frappe.throw(_("Must specify a Query to run"), title=_("Report Document Error"))
 
 		check_safe_sql_query(self.query)
+		validate_no_password_table(self.query)
 
 		result = [list(t) for t in frappe.db.sql(self.query, filters)]
 		columns = self.get_columns() or [cstr(c[0]) for c in frappe.db.get_description()]
