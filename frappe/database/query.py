@@ -30,6 +30,9 @@ COMMA_PATTERN = re.compile(r",\s*(?![^()]*\))")
 # to allow table names like __Auth
 TABLE_NAME_PATTERN = re.compile(r"^[\w -]*$", flags=re.ASCII)
 
+# `field`, field, table.field or `table`.`field`
+ORDER_GROUP_FIELD_PATTERN = re.compile(r"(?:([`\"]?)[\w -]+\1\.)?([`\"]?)\w+\2", flags=re.ASCII)
+
 
 class Engine:
 	def get_query(
@@ -92,6 +95,8 @@ class Engine:
 			self.query = self.query.for_update(skip_locked=skip_locked, nowait=not wait)
 
 		if group_by:
+			if isinstance(group_by, str):
+				_validate_order_group_field(group_by)
 			self.query = self.query.groupby(group_by)
 
 		return self.query
@@ -345,6 +350,7 @@ class Engine:
 			if _order_by := declaration.strip():
 				parts = _order_by.split(" ")
 				order_field = parts[0]
+				_validate_order_group_field(order_field)
 				order_direction = Order.asc if (len(parts) > 1 and parts[1].lower() == "asc") else Order.desc
 				self.query = self.query.orderby(order_field, order=order_direction)
 
@@ -558,6 +564,12 @@ def get_nested_set_hierarchy_result(doctype: str, name: str, hierarchy: str) -> 
 
 
 @lru_cache(maxsize=1024)
+def _validate_order_group_field(field: str) -> None:
+	# pypika quotes the field but does not escape a quote inside it
+	if not ORDER_GROUP_FIELD_PATTERN.fullmatch(field):
+		frappe.throw(_("Invalid field in order by or group by: {0}").format(field))
+
+
 def _to_non_negative_int(value, label: str) -> int:
 	"""Return limit or offset as an int. pypika puts the value into the SQL text as is.
 

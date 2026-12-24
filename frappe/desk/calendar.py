@@ -38,6 +38,11 @@ def get_events(doctype, start, end, field_map, filters=None, fields=None):
 		if d.fieldtype == "Color":
 			field_map.update({"color": d.fieldname})
 
+	valid_columns = doc_meta.get_valid_columns()
+	for key in ("start", "end"):
+		if field_map.get(key) not in valid_columns:
+			frappe.throw(_("{0} is not a valid field of {1}").format(field_map.get(key), doctype))
+
 	filters = json.loads(filters) if filters else []
 
 	if not fields:

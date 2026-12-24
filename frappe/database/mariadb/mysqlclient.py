@@ -123,6 +123,7 @@ class MariaDBConnectionUtil:
 			"conv": self.CONVERSION_MAP,
 			"charset": "utf8mb4",
 			"use_unicode": True,
+			"multi_statements": False,
 		}
 
 		if self.cur_db_name:

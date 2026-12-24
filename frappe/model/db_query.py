@@ -46,6 +46,13 @@ FIELD_COMMA_PATTERN = re.compile(r"[0-9a-zA-Z_]+\s*,")
 STRICT_FIELD_PATTERN = re.compile(r".*/\*.*")
 STRICT_UNION_PATTERN = re.compile(r".*\s(union).*\s")
 ORDER_GROUP_PATTERN = re.compile(r".*[^a-z0-9-_ ,`'\"\.\(\)].*")
+QUOTED_SQL_PATTERN = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`""", flags=re.DOTALL)
+# comments, sub-queries and functions that read server state or delay a query, for use inside a function
+UNSAFE_ARGUMENT_PATTERN = re.compile(
+	r"/\*|#|--|\b(?:select|union)\b"
+	r"|\b(?:connection_id|current_user|database|last_insert_id|session_user|system_user|user|version"
+	r"|sleep|benchmark|extractvalue|updatexml|load_file)\s*\("
+)
 SPECIAL_FIELD_CHARS = frozenset(("(", "`", ".", "'", '"', "*"))
 # XXX: These are just matching brackets to not confuse code formatters: ))
 
@@ -431,6 +438,11 @@ class DatabaseQuery:
 					frappe.throw(
 						_("Use of function {0} in field is restricted").format(function), exc=frappe.DataError
 					)
+
+				# the text in quotes is data, such as the search text of a link field
+				arguments = QUOTED_SQL_PATTERN.sub("''", lower_field).partition("(")[2]
+				if UNSAFE_ARGUMENT_PATTERN.search(arguments):
+					_raise_exception()
 
 				if "@" in lower_field:
 					# prevent access to global variables
@@ -1108,6 +1120,15 @@ class DatabaseQuery:
 
 		blacklisted_sql_functions = {
 			"sleep",
+			"benchmark",
+			"extractvalue",
+			"updatexml",
+			"database",
+			"user",
+			"current_user",
+			"version",
+			"substr",
+			"substring",
 		}
 		_lower = parameters.lower()
 
@@ -1130,7 +1151,7 @@ class DatabaseQuery:
 					frappe.throw(_("Please select atleast 1 column from {0} to sort/group").format(tbl))
 
 			# Check if the function is used anywhere in the field
-			if any(func in function for func in blacklisted_sql_functions):
+			if any(re.search(rf"\b{func}\W*\(", field.lower()) for func in blacklisted_sql_functions):
 				frappe.throw(_("Cannot use {0} in order/group by").format(function))
 
 	def add_limit(self):
