@@ -379,6 +379,7 @@ def get_formatted_html(
 def get_email_html(template, args, subject, header=None, with_container=False):
 	import json
 
+	frappe.only_for("System Manager")
 	with_container = cint(with_container)
 	args = json.loads(args)
 	if header and header.startswith("["):
@@ -520,6 +521,15 @@ def replace_filename_with_cid(message):
 	return (message, inline_images)
 
 
+def can_embed_private_file(file_url: str) -> bool:
+	"""The sender can write `embed="private/files/..."` in the text of a mail."""
+	if frappe.session.user == "Administrator":
+		return True
+
+	files = frappe.get_all("File", filters={"file_url": file_url}, pluck="name")
+	return any(frappe.has_permission("File", "read", name) for name in files)
+
+
 def get_filecontent_from_path(path):
 	if not path:
 		return
@@ -539,6 +549,8 @@ def get_filecontent_from_path(path):
 		# private file
 		base_path = os.path.abspath(frappe.get_site_path("private", "files"))
 		full_path = os.path.abspath(frappe.get_site_path(path))
+		if not can_embed_private_file(f"/{path}"):
+			return None
 	else:
 		return None
 
