@@ -15,6 +15,8 @@ from frappe.utils.pdf import get_pdf
 
 no_cache = 1
 
+PAGE_OPTIONS = ("orientation", "page-height", "page-size", "page-width")
+
 base_template_path = "www/printview.html"
 standard_format = "templates/print_formats/standard.html"
 
@@ -116,6 +118,14 @@ def _download_multi_pdf(
 
 	if isinstance(options, str):
 		options = json.loads(options)
+
+	# each option becomes a command line flag of wkhtmltopdf
+	if options:
+		options = {
+			key: value
+			for key, value in options.items()
+			if key in PAGE_OPTIONS and isinstance(value, str | int | float)
+		}
 
 	if not isinstance(doctype, dict):
 		result = json.loads(name)

@@ -582,6 +582,7 @@ class Document(BaseDocument, DocRef):
 		"""sync child table for given fieldname"""
 		df: DocField = df or self.meta.get_field(fieldname)
 		all_rows = self.get(df.fieldname)
+		self.validate_child_row_parents(df, all_rows)
 
 		# delete rows that do not match the ones in the document
 		# if the doctype isn't in ignore_children_type flag and isn't virtual
@@ -609,6 +610,22 @@ class Document(BaseDocument, DocRef):
 		for d in all_rows:
 			d: Document
 			d.db_update()
+
+	def validate_child_row_parents(self, df: "DocField", rows: list["Document"]):
+		"""Refuse a row name that belongs to another document, because the update would move that row here."""
+		if frappe.session.user == "Administrator" or (
+			self.flags.ignore_permissions and not frappe.flags.in_web_form
+		):
+			return
+
+		names = [row.name for row in rows if row.name and not row.is_new()]
+		if not names or frappe.get_meta(df.options).is_virtual:
+			return
+
+		table = frappe.qb.DocType(df.options)
+		is_other_parent = (table.parent != self.name) | (table.parenttype != self.doctype)
+		if frappe.qb.from_(table).select(table.name).where(table.name.isin(names) & is_other_parent).run():
+			frappe.throw(_("A row of {0} belongs to another document").format(_(df.label)), frappe.PermissionError)
 
 	def get_doc_before_save(self) -> "Self":
 		return getattr(self, "_doc_before_save", None)
@@ -1244,9 +1261,13 @@ class Document(BaseDocument, DocRef):
 		self.run_method("on_discard")
 
 	@frappe.whitelist()
-	def rename(self, name: str, merge=False, force=False, validate_rename=True):
+	def rename(self, name: str, merge=False):
 		"""Rename the document to `name`. This transforms the current object."""
-		return self._rename(name=name, merge=merge, force=force, validate_rename=validate_rename)
+		# `run_doc_method` can build this object from the request, so check the saved document
+		frappe.get_doc(self.doctype, self.name).check_permission("write")
+		self.__dict__.pop("_return_value", None)
+
+		return self._rename(name=name, merge=merge)
 
 	@read_only_guard
 	def delete(self, ignore_permissions=False, force=False, *, delete_permanently=False):

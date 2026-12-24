@@ -12,6 +12,7 @@ import frappe
 # Backward compatbility
 from frappe import _, is_whitelisted, validate_and_sanitize_search_inputs
 from frappe.database.schema import SPECIAL_CHAR_PATTERN
+from frappe.handler import is_valid_http_method
 from frappe.model.db_query import get_order_by
 from frappe.permissions import has_permission
 from frappe.utils import cint, cstr, unique
@@ -90,7 +91,9 @@ def search_widget(
 
 	if query:  # Query = custom search query i.e. python function
 		try:
-			is_whitelisted(frappe.get_attr(query))
+			query_function = frappe.get_attr(query)
+			is_whitelisted(query_function)
+			is_valid_http_method(query_function)
 			return frappe.call(
 				query,
 				doctype,

@@ -3,6 +3,7 @@
 
 import frappe
 from frappe import _
+from frappe.handler import is_valid_http_method
 
 
 @frappe.whitelist()
@@ -16,6 +17,7 @@ def get_all_nodes(doctype, label, parent, tree_method, **filters):
 	tree_method = frappe.get_attr(tree_method)
 
 	frappe.is_whitelisted(tree_method)
+	is_valid_http_method(tree_method)
 
 	data = tree_method(doctype, parent, **filters)
 	out = [dict(parent=label, data=data)]
