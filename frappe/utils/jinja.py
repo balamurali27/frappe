@@ -38,6 +38,8 @@ def _get_jenv():
 	# Some functionality like `get_safe_globals` appears safe but internally uses request local
 	# data.
 
+	from types import ModuleType
+
 	from jinja2 import DebugUndefined
 	from jinja2.sandbox import SandboxedEnvironment
 
@@ -47,7 +49,7 @@ def _get_jenv():
 
 	class FrappeSandboxedEnvironment(SandboxedEnvironment):
 		def is_safe_attribute(self, obj, attr, *args, **kwargs):
-			if attr in UNSAFE_ATTRIBUTES:
+			if attr in UNSAFE_ATTRIBUTES or isinstance(obj, ModuleType):
 				return False
 
 			return super().is_safe_attribute(obj, attr, *args, **kwargs)
@@ -230,7 +232,9 @@ def get_jinja_hooks():
 			if isinstance(obj, ModuleType):
 				functions = getmembers(obj, isfunction)
 				for function_name, function in functions:
-					out[function_name] = function
+					# skip functions merely imported into this module, not defined here
+					if function.__module__ == obj.__name__:
+						out[function_name] = function
 			elif isinstance(obj, FunctionType):
 				function_name = obj.__name__
 				out[function_name] = obj

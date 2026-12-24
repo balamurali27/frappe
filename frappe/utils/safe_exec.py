@@ -145,7 +145,7 @@ def safe_eval(code, eval_globals=None, eval_locals=None):
 
 
 def _validate_safe_eval_syntax(code):
-	BLOCKED_NODES = (ast.NamedExpr,)
+	BLOCKED_NODES = (ast.NamedExpr, ast.Lambda)
 
 	tree = ast.parse(code, mode="eval")
 	for node in ast.walk(tree):
@@ -191,7 +191,7 @@ def get_safe_globals():
 	out = NamespaceDict(
 		# make available limited methods of frappe
 		json=NamespaceDict(loads=json.loads, dumps=json.dumps),
-		re=re,
+		re=NamespaceDict(_flatten(re)),
 		as_json=frappe.as_json,
 		dict=dict,
 		log=frappe.log,
@@ -295,8 +295,8 @@ def get_safe_globals():
 		run_script=run_script,
 		is_job_queued=is_job_queued,
 		get_visible_columns=get_visible_columns,
-		dateutils=dateutils,
-		BeautifulSoup=BeautifulSoup
+		dateutils=NamespaceDict(_flatten(dateutils)),
+		BeautifulSoup=BeautifulSoup,
 	)
 
 	add_module_properties(
@@ -550,7 +550,11 @@ def _getattr_for_safe_exec(object, name, default=None):
 	# 2. it is not an UNSAFE_ATTRIBUTES
 	_validate_attribute_read(object, name)
 
-	return RestrictedPython.Guards.safer_getattr(object, name, default=default)
+	ret = RestrictedPython.Guards.safer_getattr(object, name, default=default)
+	if isinstance(ret, types.ModuleType | types.CodeType | types.TracebackType | types.FrameType):
+		raise SyntaxError(f"Reading {type(ret)} is not allowed")
+
+	return ret
 
 
 def _get_attr_for_eval(object, name, default=ARGUMENT_NOT_SET):
@@ -562,7 +566,6 @@ def _get_attr_for_eval(object, name, default=ARGUMENT_NOT_SET):
 
 
 def _validate_attribute_read(object, name):
-	return True
 	if isinstance(name, str) and (name in UNSAFE_ATTRIBUTES):
 		raise SyntaxError(f"{name} is an unsafe attribute")
 
