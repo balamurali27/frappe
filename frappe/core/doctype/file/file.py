@@ -240,10 +240,14 @@ class File(Document):
 
 		private_files = frappe.get_all("File", filters=filters, pluck="name")
 
+		if not private_files:
+			# nobody can check who may read a private file that has no File record
+			if self.file_url.startswith("/private/") and not self.flags.ignore_permissions:
+				frappe.throw(_("You do not have permission to access this file"), frappe.PermissionError)
+			return
+
 		# a file can be attached to many documents, access to one of them is enough
-		if private_files and not any(
-			has_permission(frappe.get_doc("File", name), "read") for name in private_files
-		):
+		if not any(has_permission(frappe.get_doc("File", name), "read") for name in private_files):
 			frappe.throw(_("You do not have permission to access this file"), frappe.PermissionError)
 
 	def validate_file_url(self):
@@ -284,6 +288,12 @@ class File(Document):
 		if updated_file_url == old_file_url:
 			return
 
+		# the move below uses only the last part of the URL, which can name the file of another user
+		if old_file_url not in (f"/files/{file_name}", f"/private/files/{file_name}"):
+			frappe.throw(_("Cannot find file {} on disk").format(old_file_url), exc=FileNotFoundError)
+
+		self.validate_attached_document_permission()
+
 		if not source.exists():
 			frappe.throw(
 				_("Cannot find file {} on disk").format(source),
@@ -323,6 +333,13 @@ class File(Document):
 				self.attached_to_field,
 				self.file_url,
 			)
+
+	def validate_attached_document_permission(self):
+		"""The new URL is also written to the field of the document that has this file."""
+		if self.flags.ignore_permissions or not (self.attached_to_doctype and self.attached_to_name):
+			return
+		if frappe.db.exists(self.attached_to_doctype, self.attached_to_name):
+			frappe.has_permission(self.attached_to_doctype, "write", self.attached_to_name, throw=True)
 
 	def fetch_attached_to_field(self, old_file_url):
 		if self.attached_to_field:
@@ -755,11 +772,19 @@ class File(Document):
 
 	def delete_file_from_filesystem(self, only_thumbnail=False):
 		"""Delete file, thumbnail from File document"""
-		if only_thumbnail:
-			delete_file(self.thumbnail_url)
-		else:
+		if not only_thumbnail:
 			delete_file(self.file_url)
+		if not self.is_thumbnail_another_file():
 			delete_file(self.thumbnail_url)
+
+	def is_thumbnail_another_file(self) -> bool:
+		"""The client can set `thumbnail_url`, and `delete_file` uses only its last part."""
+		if not self.thumbnail_url:
+			return False
+
+		file_name = os.path.basename(self.thumbnail_url.strip("/"))
+		urls = (f"/files/{file_name}", f"/private/files/{file_name}")
+		return bool(frappe.db.exists("File", {"file_url": ("in", urls), "name": ("!=", self.name)}))
 
 	def is_downloadable(self):
 		return has_permission(self, "read")

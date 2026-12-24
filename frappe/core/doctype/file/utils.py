@@ -119,8 +119,14 @@ def get_web_image(file_url: str) -> tuple["ImageFile", str, str]:
 	import requests.exceptions
 	from PIL import Image
 
+	from frappe.utils.safe_request import SAFE_REQUEST_TIMEOUT, get_safe_request_session
+
 	file_url = frappe.utils.get_url(file_url)
-	r = requests.get(file_url, stream=True)
+	if file_url.startswith(frappe.utils.get_url().rstrip("/") + "/"):
+		# the site itself can have an internal address
+		r = requests.get(file_url, stream=True, allow_redirects=False)
+	else:
+		r = get_safe_request_session().get(file_url, stream=True, timeout=SAFE_REQUEST_TIMEOUT)
 	try:
 		r.raise_for_status()
 	except requests.exceptions.HTTPError as e:
