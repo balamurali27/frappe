@@ -1,6 +1,6 @@
 const cookie = require("cookie");
 const { get_conf } = require("../../node_utils");
-const { get_url } = require("../utils");
+const { get_hostname, get_url } = require("../utils");
 const conf = get_conf();
 
 function authenticate_with_frappe(socket, next) {
@@ -11,7 +11,8 @@ function authenticate_with_frappe(socket, next) {
 		next(new Error("Invalid namespace"));
 	}
 
-	if (get_hostname(socket.request.headers.host) != get_hostname(socket.request.headers.origin)) {
+	const origin_hostname = get_hostname(socket.request.headers.origin);
+	if (!origin_hostname || get_hostname(socket.request.headers.host) != origin_hostname) {
 		next(new Error("Invalid origin"));
 		return;
 	}
@@ -80,14 +81,6 @@ function get_site_name(socket) {
 		socket.site_name = get_hostname(socket.request.headers.host);
 	}
 	return socket.site_name;
-}
-
-function get_hostname(url) {
-	if (!url) return undefined;
-	if (url.indexOf("://") > -1) {
-		url = url.split("/")[2];
-	}
-	return url.match(/:/g) ? url.slice(0, url.indexOf(":")) : url;
 }
 
 module.exports = authenticate_with_frappe;
