@@ -72,19 +72,14 @@ class Workspace(Document):
 	def validate(self):
 		self.title = strip_html(self.title)
 
-		if self.public and not is_workspace_manager() and not disable_saving_as_public():
-			frappe.throw(_("You need to be Workspace Manager to edit this document"))
-
+		before = self.get_doc_before_save()
 		if (
-			not self.public
-			and self.for_user
-			and self.for_user != frappe.session.user
+			(self.public or (before and before.public))
 			and not is_workspace_manager()
+			and not disable_saving_as_public()
 		):
-			frappe.throw(
-				_("You are not allowed to edit this workspace"),
-				frappe.PermissionError,
-			)
+			frappe.throw(_("You need to be Workspace Manager to edit this document"))
+		self.validate_private_page_is_yours(before)
 
 		if self.has_value_changed("title"):
 			validate_route_conflict(self.doctype, self.title)
@@ -105,6 +100,24 @@ class Workspace(Document):
 			from frappe.modules.utils import get_module_app
 
 			self.app = get_module_app(self.module)
+
+	def validate_private_page_is_yours(self, before):
+		"""Check the stored owner as well, or naming yourself in `for_user` would take over the page."""
+		owners = {page.for_user for page in (self, before) if page and not page.public and page.for_user}
+		if owners <= {frappe.session.user} or is_workspace_manager():
+			return
+
+		if any(
+			frappe.flags.get(flag)
+			for flag in ("in_install", "in_migrate", "in_patch", "in_import", "in_fixtures")
+		):
+			return
+
+		frappe.throw(
+			_("You can only edit your own private workspace."),
+			frappe.PermissionError,
+			title=_("Not your workspace"),
+		)
 
 	def clear_cache(self):
 		super().clear_cache()
@@ -310,6 +323,9 @@ def save_page(name, public, new_widgets, blocks):
 	public = frappe.parse_json(public)
 
 	doc = frappe.get_doc("Workspace", name)
+	if not has_permission(doc) or (doc.public and not is_workspace_manager()):
+		frappe.throw(_("You are not allowed to edit this workspace"), frappe.PermissionError)
+
 	doc.content = blocks
 
 	save_new_widget(doc, name, blocks, new_widgets)
@@ -383,5 +399,23 @@ def get_page_list(fields, filters):
 	return frappe.get_all("Workspace", fields=fields, filters=filters, order_by="sequence_id asc")
 
 
-def is_workspace_manager():
-	return "Workspace Manager" in frappe.get_roles()
+def is_workspace_manager(user=None):
+	return "Workspace Manager" in frappe.get_roles(user)
+
+
+def has_permission(doc, ptype="read", user=None, debug=False):
+	"""Keep a private page to its owner and Workspace Managers. A page with no owner stays open."""
+	user = user or frappe.session.user
+	return bool(doc.public or not doc.for_user or doc.for_user == user or is_workspace_manager(user))
+
+
+def get_permission_query_conditions(user=None):
+	"""Keep other users' private pages out of list queries, which `has_permission` does not reach."""
+	user = user or frappe.session.user
+	if is_workspace_manager(user):
+		return ""
+
+	return (
+		"(`tabWorkspace`.`public` = 1 or ifnull(`tabWorkspace`.`for_user`, '') = '' "
+		f"or `tabWorkspace`.`for_user` = {frappe.db.escape(user)})"
+	)
