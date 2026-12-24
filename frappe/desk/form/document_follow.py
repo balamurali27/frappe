@@ -12,13 +12,24 @@ from frappe.utils import get_url_to_form
 @frappe.whitelist()
 def update_follow(doctype: str, doc_name: str, following: bool):
 	if following:
-		return (follow_document(doctype, doc_name, frappe.session.user) and True) or False
+		return (_follow_document(doctype, doc_name, frappe.session.user) and True) or False
 	else:
-		return unfollow_document(doctype, doc_name, frappe.session.user)
+		return _unfollow_document(doctype, doc_name, frappe.session.user)
 
 
 @frappe.whitelist()
 def follow_document(doctype, doc_name, user):
+	validate_follow_user(user)
+	return _follow_document(doctype, doc_name, user)
+
+
+def validate_follow_user(user):
+	"""Only a System Manager can change what another user follows."""
+	if user != frappe.session.user:
+		frappe.only_for("System Manager")
+
+
+def _follow_document(doctype, doc_name, user):
 	"""
 	param:
 	Doctype name
@@ -71,6 +82,11 @@ def follow_document(doctype, doc_name, user):
 
 @frappe.whitelist()
 def unfollow_document(doctype, doc_name, user):
+	validate_follow_user(user)
+	return _unfollow_document(doctype, doc_name, user)
+
+
+def _unfollow_document(doctype, doc_name, user):
 	doc = frappe.get_all(
 		"Document Follow",
 		filters={"ref_doctype": doctype, "ref_docname": doc_name, "user": user},
