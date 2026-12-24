@@ -342,6 +342,9 @@ def attach_files_to_document(doc: "Document", event) -> None:
 		):
 			continue
 
+		if value.startswith("/private") and not can_attach_private_file(doc, value):
+			continue
+
 		unattached_file = frappe.db.exists(
 			"File",
 			{
@@ -377,6 +380,22 @@ def attach_files_to_document(doc: "Document", event) -> None:
 			file.insert(ignore_permissions=True)
 		except Exception:
 			doc.log_error("Error Attaching File")
+
+
+def can_attach_private_file(doc: "Document", file_url: str) -> bool:
+	"""Everyone who can read `doc` can read its files, so the user must already have access to the file."""
+	from frappe.core.doctype.file.file import has_permission
+
+	if frappe.session.user == "Administrator" or (
+		doc.flags.ignore_permissions and not frappe.flags.in_web_form
+	):
+		return True
+
+	files = frappe.get_all("File", {"file_url": file_url, "is_private": 1}, ["name", "owner"])
+	return any(
+		file.owner == frappe.session.user or has_permission(frappe.get_doc("File", file.name), "read")
+		for file in files
+	)
 
 
 def relink_files(doc, fieldname, temp_doc_name):
