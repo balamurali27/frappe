@@ -491,9 +491,13 @@ def check_safe_sql_query(query: str, throw: bool = True) -> bool:
 	query = query.strip().lower()
 	whitelisted_statements = ("select", "explain")
 
-	if query.startswith(whitelisted_statements) or (
-		query.startswith("with") and frappe.db.db_type == "mariadb"
-	):
+	# match the keyword alone, a comment can stand in for the space after INTO
+	writes_file = re.search(r"\b(outfile|dumpfile)\b", query)
+
+	if not writes_file and query.startswith(whitelisted_statements):
+		return True
+
+	if not writes_file and query.startswith("with") and frappe.db.db_type == "mariadb":
 		return True
 
 	if throw:
