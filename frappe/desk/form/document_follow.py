@@ -12,13 +12,24 @@ from frappe.utils import get_url_to_form
 @frappe.whitelist()
 def update_follow(doctype: str, doc_name: str, following: bool):
 	if following:
-		return (follow_document(doctype, doc_name, frappe.session.user) and True) or False
+		return (_follow_document(doctype, doc_name, frappe.session.user) and True) or False
 	else:
-		return unfollow_document(doctype, doc_name, frappe.session.user)
+		return _unfollow_document(doctype, doc_name, frappe.session.user)
 
 
 @frappe.whitelist()
 def follow_document(doctype, doc_name, user):
+	validate_follow_user(user)
+	return _follow_document(doctype, doc_name, user)
+
+
+def validate_follow_user(user):
+	"""Only a System Manager can change what another user follows."""
+	if user != frappe.session.user:
+		frappe.only_for("System Manager")
+
+
+def _follow_document(doctype, doc_name, user):
 	"""
 	param:
 	Doctype name
@@ -52,6 +63,9 @@ def follow_document(doctype, doc_name, user):
 		frappe.toast(_("Administrator can't follow"))
 		return False
 
+	if not frappe.has_permission(doctype, "read", doc=doc_name, user=user):
+		return False
+
 	if not frappe.db.get_value("User", user, "document_follow_notify", ignore=True, cache=True):
 		frappe.toast(_("Document follow is not enabled for this user."))
 		return False
@@ -68,6 +82,11 @@ def follow_document(doctype, doc_name, user):
 
 @frappe.whitelist()
 def unfollow_document(doctype, doc_name, user):
+	validate_follow_user(user)
+	return _unfollow_document(doctype, doc_name, user)
+
+
+def _unfollow_document(doctype, doc_name, user):
 	doc = frappe.get_all(
 		"Document Follow",
 		filters={"ref_doctype": doctype, "ref_docname": doc_name, "user": user},
@@ -104,7 +123,7 @@ def send_email_alert(receiver, docinfo, timeline):
 def send_document_follow_mails(frequency):
 	"""
 	param:
-	frequency for sanding mails
+	frequency for sending mails
 
 	task:
 	set receiver according to frequency
@@ -133,6 +152,7 @@ def get_user_list(frequency):
 		.on(DocumentFollow.user == User.name)
 		.where(User.document_follow_notify == 1)
 		.where(User.document_follow_frequency == frequency)
+		.where(User.enabled == 1)
 		.select(DocumentFollow.user)
 		.groupby(DocumentFollow.user)
 	).run(pluck="user")
@@ -144,6 +164,18 @@ def get_message_for_user(frequency, user):
 	valid_document_follows = []
 
 	for document_follow in latest_document_follows:
+		if not frappe.has_permission(
+			document_follow.ref_doctype, "read", doc=document_follow.ref_docname, user=user
+		):
+			frappe.db.delete(
+				"Document Follow",
+				{
+					"ref_doctype": document_follow.ref_doctype,
+					"ref_docname": document_follow.ref_docname,
+					"user": user,
+				},
+			)
+			continue
 		content = get_message(document_follow.ref_docname, document_follow.ref_doctype, frequency, user)
 		if content:
 			message = message + content
@@ -188,11 +220,11 @@ def get_version(doctype, doc_name, frequency, user):
 			time = frappe.utils.format_datetime(v.modified, "hh:mm a")
 			timeline_items = []
 			if change.changed:
-				timeline_items = get_field_changed(change.changed, time, doctype, doc_name, v)
+				timeline_items = get_field_changed(change.changed, time, doctype, doc_name, v, user)
 			if change.row_changed:
-				timeline_items = get_row_changed(change.row_changed, time, doctype, doc_name, v)
+				timeline_items = get_row_changed(change.row_changed, time, doctype, doc_name, v, user)
 			if change.added:
-				timeline_items = get_added_row(change.added, time, doctype, doc_name, v)
+				timeline_items = get_added_row(change.added, time, doctype, doc_name, v, user)
 
 			timeline = timeline + timeline_items
 
@@ -246,14 +278,17 @@ def get_follow_users(doctype, doc_name):
 	)
 
 
-def get_row_changed(row_changed, time, doctype, doc_name, v):
+def get_row_changed(row_changed, time, doctype, doc_name, v, user):
 	from frappe.core.utils import html2text
 
 	items = []
 	for d in row_changed:
-		d[2] = d[2] if d[2] else " "
-		d[0] = d[0] if d[0] else " "
-		d[3][0][1] = d[3][0][1] if d[3][0][1] else " "
+		# d[0] = fieldname of child table in parent doctype, d[3][0][0] = fieldname in child table
+		if not _can_read_child_table_field(doctype, d[0], d[3][0][0], user):
+			continue
+
+		d[0] = d[0] if d[0] else " "  # fieldname of child table in parent doctype
+		d[3][0][1] = d[3][0][1] if d[3][0][1] else " "  # old value of the field in the child document
 		items.append(
 			{
 				"time": v.modified,
@@ -274,28 +309,32 @@ def get_row_changed(row_changed, time, doctype, doc_name, v):
 	return items
 
 
-def get_added_row(added, time, doctype, doc_name, v):
+def get_added_row(added, time, doctype, doc_name, v, user):
 	return [
 		{
 			"time": v.modified,
-			"data": {"to": d[0], "time": time},
+			"data": {"to": d[0], "time": time},  # d[0] = fieldname
 			"doctype": doctype,
 			"doc_name": doc_name,
 			"type": "row added",
 			"by": v.modified_by,
 		}
 		for d in added
+		if _can_read_table_field(doctype, d[0], user)
 	]
 
 
-def get_field_changed(changed, time, doctype, doc_name, v):
+def get_field_changed(changed, time, doctype, doc_name, v, user):
 	from frappe.core.utils import html2text
 
 	items = []
 	for d in changed:
-		d[1] = d[1] if d[1] else " "
-		d[2] = d[2] if d[2] else " "
-		d[0] = d[0] if d[0] else " "
+		if d[0] not in frappe.get_meta(doctype).get_permitted_fieldnames(permission_type="read", user=user):
+			continue
+
+		d[1] = d[1] if d[1] else " "  # old value
+		d[2] = d[2] if d[2] else " "  # new value
+		d[0] = d[0] if d[0] else " "  # fieldname
 		items.append(
 			{
 				"time": v.modified,
@@ -350,3 +389,50 @@ def _get_filters(frequency, user):
 		]
 
 	return filters
+
+
+def _can_read_child_table_field(doctype: str, table_field: str, child_field: str, user: str) -> bool:
+	"""Check whether a user may read a child table field change.
+
+	Parameters
+	----------
+	doctype : str
+		Parent DocType that owns the child table field.
+	table_field : str
+		Table fieldname on the parent DocType.
+	child_field : str
+		Fieldname on the child DocType row that changed.
+	user : str
+		User whose roles and permlevels are used for the check.
+
+	Returns
+	-------
+	bool
+		True if the user can read both the parent table field and the
+		child field, otherwise False.
+	"""
+
+	if not _can_read_table_field(doctype, table_field, user):
+		return False
+
+	child_doctype = frappe.get_meta(doctype).get_field(table_field).options  # get the child doctype name
+	return child_field in frappe.get_meta(
+		child_doctype
+	).get_permitted_fieldnames(  # check if the user can read the field in the child document
+		permission_type="read", parenttype=doctype, user=user
+	)
+
+
+# frappe.get_meta(doctype).get_permitted_fieldnames(permission_type="read", user=user) skips child table fields so need to check with a separate function
+def _can_read_table_field(doctype: str, table_field: str, user: str) -> bool:
+	meta = frappe.get_meta(doctype)
+	table_df = meta.get_field(table_field)
+
+	if not table_df:
+		return False
+
+	permlevel = table_df.permlevel  # the perm level of the table field in the parent doctype
+	if permlevel > 0:
+		return permlevel in meta.get_permlevel_access(permission_type="read", user=user)
+
+	return True

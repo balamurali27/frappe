@@ -202,6 +202,8 @@ def get_event():
 		}
 	)
 	doc.insert()
+	# an event is private to its owner by default
+	frappe.share.add("Event", doc.name, "test@docsub.com", read=1)
 	return doc
 
 
