@@ -54,6 +54,7 @@ def get_system_managers():
 
 @frappe.whitelist()
 def relink(name, reference_doctype=None, reference_name=None):
+	frappe.has_permission("Communication", "write", name, throw=True)
 	frappe.db.sql(
 		"""update
 			`tabCommunication`

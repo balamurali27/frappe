@@ -393,8 +393,13 @@ def get_desktop_page(page):
 	Return:
 	        dict: dictionary of cards, charts and shortcuts to be displayed on website
 	"""
+	from frappe.desk.doctype.workspace.workspace import has_permission
+
 	try:
 		workspace = Workspace(loads(page))
+		if not has_permission(workspace.doc):
+			frappe.throw(_("You do not have access to this workspace."), frappe.PermissionError)
+
 		workspace.build_workspace()
 		return {
 			"charts": workspace.charts,
@@ -703,6 +708,10 @@ def update_onboarding_step(name, field, value):
 
 	"""
 	from frappe.utils.telemetry import capture
+
+	allowed_fields = ["is_skipped", "is_complete"]
+	if field not in allowed_fields:
+		return
 
 	frappe.db.set_value("Onboarding Step", name, field, value)
 
