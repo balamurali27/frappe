@@ -2,7 +2,7 @@
 # License: MIT. See LICENSE
 
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 import requests
 from werkzeug.test import TestResponse
@@ -247,14 +247,15 @@ class TestOAuth20(FrappeRequestTestCase):
 			check_valid_openid_response(access_token=bearer_token.get("access_token"), client=self)
 		)
 
-	def test_resource_owner_password_credentials_grant(self):
+	def test_resource_owner_password_credentials_grant_is_rejected(self):
 		client = frappe.get_doc("OAuth Client", self.client_id)
 		client.grant_type = "Authorization Code"
 		client.response_type = "Code"
 		client.save()
 		frappe.db.commit()
 
-		# Request for bearer token
+		# Resource Owner Password Credentials Grant is not supported: validate_user
+		# always rejects, so no token is issued even with valid client credentials.
 		token_response = self.post(
 			"/api/method/frappe.integrations.oauth2.get_token",
 			data={
@@ -267,12 +268,26 @@ class TestOAuth20(FrappeRequestTestCase):
 			headers=self.form_header,
 		)
 
-		# Parse bearer token json
-		bearer_token = token_response.json
+		self.assertEqual(token_response.status_code, 400)
+		self.assertEqual(token_response.json.get("error"), "invalid_grant")
 
-		# Check token for valid response
-		self.assertTrue(
-			check_valid_openid_response(access_token=bearer_token.get("access_token"), client=self)
+	def test_authorization_code_ignores_user_id_cookie(self):
+		update_client_for_auth_code_grant(self.client_id)
+
+		self.TEST_CLIENT.set_cookie(key="sid", value=self.sid)
+		self.TEST_CLIENT.set_cookie(key="user_id", value="Administrator")
+		self.addCleanup(self.TEST_CLIENT.delete_cookie, "user_id")
+		params = {
+			"client_id": self.client_id,
+			"scope": self.scope,
+			"response_type": "code",
+			"redirect_uri": self.redirect_uri,
+		}
+		resp = self.post(f"/api/method/frappe.integrations.oauth2.approve?{urlencode(params)}", data={})
+		auth_code = parse_qs(urlparse(resp.location).query).get("code")[0]
+		frappe.db.rollback()  # the request saved the code in its own transaction
+		self.assertEqual(
+			frappe.db.get_value("OAuth Authorization Code", auth_code, "user"), "test@example.com"
 		)
 
 	def test_login_using_implicit_token(self):
