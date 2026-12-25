@@ -6,11 +6,13 @@ from io import BytesIO
 import openpyxl
 import xlrd
 from openpyxl import load_workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.child import INVALID_TITLE_REGEX
 
 import frappe
+from frappe.utils.csvutils import FORMULA_TRIGGER_CHARS
 from frappe.utils.html_utils import unescape_html
 
 ILLEGAL_CHARACTERS_RE = re.compile(r"[\000-\010]|[\013-\014]|[\016-\037]")
@@ -43,6 +45,12 @@ def make_xlsx(data, sheet_name, wb=None, column_widths=None):
 			if isinstance(item, str) and next(ILLEGAL_CHARACTERS_RE.finditer(value), None):
 				# Remove illegal characters from the string
 				value = ILLEGAL_CHARACTERS_RE.sub("", value)
+
+			if isinstance(value, str) and value.startswith(FORMULA_TRIGGER_CHARS):
+				# force literal text so the cell isn't parsed as a formula
+				cell = WriteOnlyCell(ws, value=value)
+				cell.data_type = "s"
+				value = cell
 
 			clean_row.append(value)
 
